@@ -12,6 +12,17 @@ A dashboard and monitoring tool for a personal server, in a single small program
 
 > **Personal project, provided as is, with no warranty and no support.** It has not been audited. Use it at your own risk. Installing it means accepting the [licence](LICENSE) and the [terms of use](CONDITIONS.md).
 
+## Resource usage
+
+| Part | Memory | CPU (share of one core) |
+|---|---|---|
+| Vigie | about 11 MiB | about 0.6 % |
+| Docker reader (optional) | about 8 MiB | about 0.2 % |
+| Agent, on another machine | about 5 MiB | about 0.05 % |
+| Docker reader of the agent (optional) | about 7 MiB | about 0.1 % |
+
+Measured over 4 minutes on a 4-core x86-64 home server, with 13 monitors, 2 machines, 15 containers and no page open. Disk: the Docker image is about 6 MB to download, the binary about 13 MB, and the history should settle around 30 MB for a setup of this size (estimate, not yet observed). Not measured on a Raspberry Pi.
+
 ## Installation
 
 You need a **Linux** machine (PC, server or Raspberry Pi, x86-64 or ARM processor) with [Docker](https://docs.docker.com/engine/install/) and Docker Compose.
@@ -33,7 +44,7 @@ Put `VIGIE_LANG=fr` in a `.env` file first to get it in French.
 
 ### With a prebuilt image
 
-If the repository publishes releases, put the image to use in a `.env` file, then run `sh install.sh` again:
+Each release publishes a Docker image. To use it instead of building, put it in a `.env` file, then run `sh install.sh` again:
 
     VIGIE_IMAGE=ghcr.io/slynxe/vigie:latest
 
@@ -164,10 +175,6 @@ Data is in the `vigie-data` Docker volume. Back it up, along with the `.env` fil
 ## History
 
 Detailed over 7 days, then hourly averages over 90 days. Outages are kept for a year.
-
-## Releasing
-
-Pushing a `v1.0.0` tag triggers GitHub Actions, which builds the image (amd64, arm64, armv7, armv6) and the binaries. The image published on `ghcr.io` is private by default: make the package public in its settings.
 
 ## Development
 

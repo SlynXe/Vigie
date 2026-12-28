@@ -12,6 +12,17 @@ Un tableau de bord et une surveillance pour un serveur personnel, dans un seul p
 
 > **Projet personnel, fourni tel quel, sans garantie et sans support.** Il n'a pas été audité. Utilise-le à tes risques. L'installer, c'est accepter la [licence](LICENSE) et les [conditions d'utilisation](CONDITIONS.md).
 
+## Consommation
+
+| Élément | Mémoire | Processeur (part d'un cœur) |
+|---|---|---|
+| Vigie | environ 11 Mio | environ 0,6 % |
+| Lecteur Docker (facultatif) | environ 8 Mio | environ 0,2 % |
+| Agent, sur une autre machine | environ 5 Mio | environ 0,05 % |
+| Lecteur Docker de l'agent (facultatif) | environ 7 Mio | environ 0,1 % |
+
+Mesuré pendant 4 minutes sur un serveur personnel x86-64 à 4 cœurs, avec 13 sondes, 2 machines, 15 conteneurs et aucune page ouverte. Disque : l'image Docker pèse environ 6 Mo à télécharger, le binaire environ 13 Mo, et l'historique devrait se stabiliser autour de 30 Mo pour une installation de cette taille (estimation, pas encore observée). Non mesuré sur un Raspberry Pi.
+
 ## Installation
 
 Il faut une machine **Linux** (PC, serveur ou Raspberry Pi, processeur x86-64 ou ARM) avec [Docker](https://docs.docker.com/engine/install/) et Docker Compose.
@@ -33,7 +44,7 @@ Ajoute d'abord `VIGIE_LANG=fr` dans un fichier `.env` pour l'avoir en français.
 
 ### Avec une image déjà construite
 
-Si le dépôt publie des versions, ajoute dans un fichier `.env` l'image à utiliser, puis relance `sh install.sh` :
+Chaque version publie une image Docker. Pour l’utiliser au lieu de construire, indique-la dans un fichier `.env`, puis relance `sh install.sh` :
 
     VIGIE_IMAGE=ghcr.io/slynxe/vigie:latest
 
@@ -174,10 +185,6 @@ Les données sont dans le volume Docker `vigie-data`. Sauvegarde-le, avec le fic
 ## Historique
 
 Détaillé sur 7 jours, puis en moyennes horaires sur 90 jours. Les pannes sont gardées un an.
-
-## Publier une version
-
-Pousser une étiquette `v1.0.0` déclenche GitHub Actions, qui construit l'image (amd64, arm64, armv7, armv6) et les binaires. L'image publiée sur `ghcr.io` est privée par défaut : rends le paquet public dans ses réglages.
 
 ## Développement
 
