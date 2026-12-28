@@ -1,0 +1,9 @@
+data/
+import/
+*.db
+*.db-*
+.env
+secret.key
+tls.key
+tls.crt
+*.exe

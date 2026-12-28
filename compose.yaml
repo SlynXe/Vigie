@@ -1,0 +1,27 @@
+name: vigie
+services:
+  vigie:
+    build: .
+    image: ${VIGIE_IMAGE:-vigie:latest}
+    container_name: vigie
+    ports: ["${VIGIE_ADDRESS:-0.0.0.0}:${VIGIE_PORT:-8095}:8095"]
+    volumes:
+      - vigie-data:/data
+      - /sys/class/net:/host/sys/class/net:ro
+      - /sys/devices:/host/sys/devices:ro
+      - /etc/os-release:/host/os-release:ro
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+      VIGIE_LANG: ${VIGIE_LANG:-en}
+      VIGIE_HOSTS: ${VIGIE_HOSTS:-}
+      VIGIE_KEY: ${VIGIE_KEY:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    restart: unless-stopped
+
+volumes:
+  vigie-data:

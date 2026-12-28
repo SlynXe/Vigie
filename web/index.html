@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vigie</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#/"><img src="icon.svg" alt="" width="22" height="22"><span id="brand">Vigie</span></a>
+  <nav id="nav">
+    <a href="#/" data-t>Accueil</a>
+    <a href="#/surveillance" data-t>Surveillance</a>
+    <a href="#/systeme" data-t>Système</a>
+    <a href="#/journal" data-t>Journal</a>
+    <a href="#/reglages" data-t>Réglages</a>
+  </nav>
+  <button id="mode" class="btn" type="button" title="Changer les adresses ouvertes par les cartes"></button>
+  <button id="lang" class="btn" type="button"></button>
+  <button id="account" class="btn" type="button" data-t>Se connecter</button>
+</header>
+<div id="offline" class="offline" hidden data-t>Vigie ne répond plus : les informations affichées datent un peu.</div>
+<main id="main"></main>
+<dialog id="dialog"></dialog>
+<div id="tooltip" class="tooltip" hidden></div>
+<script src="lang.js"></script>
+<script src="i18n.js"></script>
+<script src="address.js"></script>
+<script src="chart.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

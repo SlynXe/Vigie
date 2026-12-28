@@ -1,0 +1,29 @@
+services:
+  vigie:
+    environment:
+      VIGIE_DOCKER_SNAPSHOT: /docker/containers.json
+    volumes:
+      - vigie-docker:/docker:ro
+    depends_on: [collector]
+  collector:
+    image: ${VIGIE_IMAGE:-vigie:latest}
+    container_name: vigie-docker
+    command: ["agent-docker"]
+    environment:
+      VIGIE_LANG: ${VIGIE_LANG:-en}
+    network_mode: none
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - vigie-docker:/data
+    group_add: ["${DOCKER_GID:?numéro du groupe docker de ta machine}"]
+    healthcheck:
+      disable: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    restart: unless-stopped
+
+volumes:
+  vigie-docker:
+    name: vigie-docker

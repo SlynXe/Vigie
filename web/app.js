@@ -1,0 +1,1483 @@
+'use strict';
+
+const $ = (s) => document.querySelector(s);
+const main = $('#main');
+const dialog = $('#dialog');
+const tooltip = $('#tooltip');
+
+let state = null;
+let view = null;
+let editing = false;
+const chosen = sessionStorage.getItem('adresses');
+let useLan = chosen ? chosen === 'lan' : isLanHost(location.hostname);
+
+function el(tag, attrs, ...children) {
+  const svg = tag.startsWith('svg:');
+  const node = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag.slice(4)) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c !== null && c !== undefined && c !== false) node.append(c);
+  }
+  return node;
+}
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: method === 'GET' ? { 'X-Lang': LANG } : { 'Content-Type': 'application/json', 'X-Vigie': '1', 'X-Lang': LANG },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || t('Erreur {0}', res.status));
+  return data;
+}
+
+const num = (v, d = 1) => v.toLocaleString(LOCALE, { maximumFractionDigits: d });
+const pct = (v) => (v === null || v === undefined ? '—' : num(v, v >= 99 && v < 100 ? 2 : 1) + ' %');
+const gib = (b) => num(b / 2 ** 30, 1) + t(' Gio');
+const bytes = (b) => (b >= 2 ** 30 ? gib(b) : num(b / 2 ** 20, b < 10 * 2 ** 20 ? 1 : 0) + t(' Mio'));
+const rate = (b) => (b >= 1e6 ? num(b / 1e6, 1) + t(' Mo/s') : num(b / 1e3, b < 10e3 ? 1 : 0) + t(' Ko/s'));
+const dateTime = (t) => new Date(t * 1000).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' });
+
+function duration(s) {
+  if (s < 60) return s + t(' s');
+  if (s < 3600) return Math.floor(s / 60) + t(' min');
+  if (s < 86400) return Math.floor(s / 3600) + t(' h ') + String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+  return Math.floor(s / 86400) + t(' j ') + Math.floor((s % 86400) / 3600) + t(' h');
+}
+
+const TYPES = { http: 'HTTP', tcp: t('Port TCP'), ping: 'Ping', docker: t('Conteneur Docker') };
+
+function statusOf(m) {
+  if (!m.enabled) return { key: 'off', icon: '❚❚', label: t('En pause') };
+  if (m.status === 'down') return { key: 'down', icon: '✕', label: t('Hors ligne') };
+  if (m.fails > 0) return { key: 'warn', icon: '!', label: t('À vérifier') };
+  if (m.status === 'up') return { key: 'up', icon: '✓', label: t('En ligne') };
+  return { key: 'off', icon: '…', label: t('En attente') };
+}
+
+function badge(st) {
+  return el('span', { class: 'status status-' + st.key }, el('span', { class: 'status-icon', 'aria-hidden': 'true' }, st.icon), st.label);
+}
+
+function groupBy(list) {
+  const groups = new Map();
+  for (const item of list) {
+    if (!groups.has(item.group)) groups.set(item.group, []);
+    groups.get(item.group).push(item);
+  }
+  return groups;
+}
+
+function segmented(options, current, onPick) {
+  const box = el('div', { class: 'segmented', role: 'group', 'aria-label': t('Période') });
+  for (const [value, label] of options) {
+    box.append(el('button', {
+      type: 'button', 'aria-pressed': String(value === current),
+      onclick: () => {
+        for (const b of box.children) b.setAttribute('aria-pressed', 'false');
+        box.children[options.findIndex((o) => o[0] === value)].setAttribute('aria-pressed', 'true');
+        onPick(value);
+      },
+    }, label));
+  }
+  return box;
+}
+
+const RANGES = [['24h', t('24 h')], ['7j', t('7 j')], ['30j', t('30 j')], ['90j', t('90 j')]];
+
+function openDialog(title, ...content) {
+  dialog.replaceChildren(
+    el('div', { class: 'dialog-head' }, el('h2', {}, title),
+      el('button', { type: 'button', class: 'btn icon-btn', 'aria-label': t('Fermer'), onclick: () => dialog.close() }, '✕')),
+    ...content);
+  if (!dialog.open) dialog.showModal();
+}
+
+function field(label, control, help) {
+  return el('label', { class: 'field' }, el('span', {}, label), control, help ? el('small', {}, help) : null);
+}
+
+function input(name, value, attrs = {}) {
+  return el('input', { name, value: value ?? '', ...attrs });
+}
+
+function check(name, label, checked) {
+  return el('label', { class: 'check' }, el('input', { type: 'checkbox', name, checked }), label);
+}
+
+function form(title, fields, submitLabel, onSubmit) {
+  const error = el('p', { class: 'error', role: 'alert' });
+  const submit = el('button', { type: 'submit', class: 'btn primary' }, submitLabel);
+  const f = el('form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      submit.disabled = true;
+      error.textContent = '';
+      try {
+        await onSubmit(f.elements);
+        dialog.close();
+        await refresh(true);
+      } catch (err) {
+        error.textContent = err.message;
+      }
+      submit.disabled = false;
+    },
+  }, ...fields, error, el('div', { class: 'actions' }, submit));
+  openDialog(title, f);
+}
+
+function confirmDelete(what, action, note = t('La suppression est définitive, historique compris.')) {
+  form(t('Supprimer {0} ?', what), [el('p', {}, note)], t('Supprimer'), action);
+}
+
+function setupDialog() {
+  const accept = check('accept', t('J’accepte la licence et les conditions'), false);
+  accept.firstChild.required = true;
+  const read = (href, label) => el('a', { href, target: '_blank', rel: 'noopener' }, label);
+  form(t('Bienvenue'), [
+    el('p', {}, t('Crée le compte qui pourra modifier cette installation. Le code d’installation est écrit dans les journaux de Vigie :')),
+    el('pre', {}, 'docker compose logs vigie'),
+    field(t('Code d’installation'), input('code', '', { required: true, autocomplete: 'off', placeholder: 'XXXX-XXXX' })),
+    field(t('Nom d’utilisateur'), input('username', '', { autocomplete: 'username', required: true, maxlength: 40 })),
+    field(t('Mot de passe (8 caractères au moins)'), input('password', '', { type: 'password', autocomplete: 'new-password', required: true, minlength: 8, maxlength: 72 })),
+    check('remember', t('Se souvenir de moi'), false),
+    el('p', { class: 'terms' }, t('Vigie est fournie « telle quelle », sans garantie et sans support. Tu l’utilises à tes risques. '),
+      read('licence', t('Licence MIT')), ' · ', read('conditions', t('Conditions d’utilisation'))),
+    accept,
+  ], t('Créer le compte'), (f) => api('POST', 'api/setup', {
+    code: f.code.value, username: f.username.value, password: f.password.value, remember: f.remember.checked, accept: f.accept.checked,
+  }));
+}
+
+function loginDialog() {
+  if (state && !state.hasUser) {
+    setupDialog();
+    return;
+  }
+  form(t('Se connecter'), [
+    field(t('Nom d’utilisateur'), input('username', '', { autocomplete: 'username', required: true })),
+    field(t('Mot de passe'), input('password', '', { type: 'password', autocomplete: 'current-password', required: true })),
+    check('remember', t('Se souvenir de moi'), false),
+  ], t('Se connecter'), (f) => api('POST', 'api/login', {
+    username: f.username.value, password: f.password.value, remember: f.remember.checked,
+  }));
+}
+
+async function logout() {
+  await api('POST', 'api/logout', {});
+  editing = false;
+  await refresh(true);
+}
+
+$('#account').addEventListener('click', () => (state && state.user ? (location.hash = '#/reglages') : state && !state.hasUser ? setupDialog() : loginDialog()));
+
+function showTooltip(x, y, head, rows) {
+  tooltip.replaceChildren(el('span', {}, head), ...rows.map((r) => {
+    const key = el('i', {});
+    if (r.color) key.style.background = r.color;
+    return el('div', {}, key, el('strong', {}, r.value), el('span', {}, r.name));
+  }));
+  tooltip.hidden = false;
+  const box = tooltip.getBoundingClientRect();
+  tooltip.style.left = Math.max(8, Math.min(x + 12, window.innerWidth - box.width - 8)) + 'px';
+  tooltip.style.top = Math.max(y - box.height - 10, 8) + 'px';
+}
+
+const hideTooltip = () => { tooltip.hidden = true; };
+
+function cardForm(card = {}) {
+  const groups = state.categories.filter(Boolean);
+  const select = el('select', { name: 'monitorId' }, el('option', { value: '0' }, t('Aucune')),
+    state.monitors.map((m) => el('option', { value: m.id, selected: m.id === card.monitorId }, m.name)));
+  form(card.id ? t('Modifier la carte') : t('Ajouter une carte'), [
+    field(t('Titre'), input('title', card.title, { required: true, maxlength: 80 })),
+    field(t('Description'), input('description', card.description, { maxlength: 200 })),
+    field(t('Groupe'), input('group', card.group, { list: 'card-groups', maxlength: 80 })),
+    el('datalist', { id: 'card-groups' }, groups.map((g) => el('option', { value: g }))),
+    field(t('Adresse sur le réseau local'), input('urlLan', card.urlLan, { type: 'url', placeholder: 'http://serveur.local:8080' })),
+    field(t('Adresse Tailscale'), input('urlTs', card.urlTs, { type: 'url', placeholder: 'http://100.x.y.z:8080' })),
+    field(t('Icône (adresse d’une image)'), input('icon', card.icon, { type: 'url' })),
+    field(t('Sonde liée'), select, t('La carte affiche alors l’état de cette sonde.')),
+  ], t('Enregistrer'), (f) => api(card.id ? 'PUT' : 'POST', card.id ? 'api/cards/' + card.id : 'api/cards', {
+    title: f.title.value, description: f.description.value, group: f.group.value, pos: card.pos || 0,
+    urlLan: f.urlLan.value, urlTs: f.urlTs.value, icon: f.icon.value, monitorId: Number(f.monitorId.value),
+  }));
+}
+
+async function moveCard(card, delta) {
+  const list = state.cards.filter((c) => c.group === card.group);
+  const i = list.findIndex((c) => c.id === card.id), j = i + delta;
+  if (j < 0 || j >= list.length) return;
+  const ids = state.cards.map((c) => c.id);
+  const a = ids.indexOf(card.id), b = ids.indexOf(list[j].id);
+  [ids[a], ids[b]] = [ids[b], ids[a]];
+  await api('POST', 'api/cards/order', { ids });
+  await refresh(true);
+}
+
+function cardNode(card) {
+  const letter = el('span', { class: 'card-icon letter', 'aria-hidden': 'true' }, card.title.slice(0, 1).toUpperCase());
+  let icon = letter;
+  if (card.icon) {
+    icon = el('img', { class: 'card-icon', src: card.icon, alt: '', referrerpolicy: 'no-referrer' });
+    icon.addEventListener('error', () => icon.replaceWith(letter));
+  }
+  return el('article', { class: 'card', 'data-monitor': card.monitorId || null }, icon,
+    el('div', { class: 'card-body' },
+      el('h3', {}, el('a', { href: pickURL(card, useLan), target: '_blank', rel: 'noopener', class: 'stretched' }, card.title)),
+      card.description ? el('p', {}, card.description) : null,
+      el('span', { class: 'card-state', hidden: true }),
+      editing ? el('div', { class: 'card-edit' },
+        el('button', { type: 'button', class: 'btn icon-btn', 'aria-label': t('Déplacer avant'), onclick: () => moveCard(card, -1) }, '←'),
+        el('button', { type: 'button', class: 'btn icon-btn', 'aria-label': t('Déplacer après'), onclick: () => moveCard(card, 1) }, '→'),
+        el('button', { type: 'button', class: 'btn', onclick: () => cardForm(card) }, t('Modifier')),
+        el('button', { type: 'button', class: 'btn danger', onclick: () => confirmDelete(t('la carte « {0} »', card.title), () => api('DELETE', 'api/cards/' + card.id)) }, t('Supprimer')),
+      ) : null),
+    card.monitorId ? el('span', { class: 'card-dot', role: 'img' }) : null);
+}
+
+function updateCardState(node, m) {
+  const status = statusOf(m);
+  const dot = node.querySelector('.card-dot');
+  dot.className = 'card-dot status-' + status.key;
+  dot.title = status.label;
+  dot.setAttribute('aria-label', status.label);
+  const text = node.querySelector('.card-state');
+  text.hidden = status.key === 'up';
+  text.textContent = status.label;
+  node.classList.toggle('is-down', status.key === 'down');
+}
+
+function meter(percent) {
+  const fill = el('span', {});
+  fill.style.width = Math.min(Math.max(percent || 0, 0), 100) + '%';
+  return el('span', { class: 'meter', 'data-level': percent >= 90 ? 'high' : percent >= 75 ? 'mid' : '' }, fill);
+}
+
+const ICONS = {
+  host: 'M4 5h16v6H4zM4 13h16v6H4zM7 8h.01M7 16h.01',
+  cpu: 'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
+  ram: 'M3 8h18v9H3zM7 11v3M11 11v3M15 11v3M6 17v2M12 17v2M18 17v2',
+  disk: 'M4 13h16v6H4zM4 13l3-8h10l3 8M8 16h.01',
+  load: 'M7 3h10M7 21h10M8 3c0 5 8 7 8 9s-8 4-8 9M16 3c0 5-8 7-8 9s8 4 8 9',
+  net: 'M4 5h16v10H4zM9 19h6M12 15v4',
+  temp: 'M10 14V5a2 2 0 014 0v9a4 4 0 11-4 0z',
+  battery: 'M7 6h10v15H7zM10 3h4v3h-4z',
+  uptime: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3 2',
+};
+
+function systemsTable() {
+  const columns = [['host', t('Système')], ['cpu', 'CPU'], ['ram', t('Mémoire')], ['disk', t('Disque')], ['load', t('Charge moy.')],
+    ['net', t('Réseau')], ['temp', t('Temp.')], ['battery', t('Batterie')], ['uptime', t('Allumé depuis')]];
+  const body = el('tbody', {});
+  const node = el('div', { class: 'systems' }, el('table', {},
+    el('thead', {}, el('tr', {}, columns.map(([icon, label]) => el('th', { scope: 'col' },
+      el('span', {}, el('svg:svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, el('svg:path', { d: ICONS[icon] })), label))))),
+    body));
+  const open = (id) => {
+    sessionStorage.setItem('systeme', id);
+    location.hash = '#/systeme';
+  };
+  const row = (sys) => {
+    const s = sys.sample;
+    const name = el('th', { scope: 'row' }, el('button', { type: 'button', 'data-system': sys.id },
+      el('span', { class: sys.online ? 'dot-up' : 'dot-down', 'aria-hidden': 'true' }), sys.name));
+    const line = (...cells) => el('tr', { onclick: () => open(sys.id) }, name, cells);
+    if (!sys.online || !s) {
+      return line(el('td', { colspan: columns.length - 1, class: 'muted' },
+        sys.lastSeen ? t('Hors ligne depuis {0}', duration(Math.max(0, state.now - sys.lastSeen))) : t('En attente de son agent')));
+    }
+    const cell = (value, percent, title) => el('td', { title },
+      el('span', { class: 'sysvalue' }, value, percent === undefined ? null : meter(percent)));
+    return line(
+      cell(num(s.cpu, 1) + ' %', s.cpu),
+      cell(num(s.ram, 1) + ' %', s.ram, t('{0} sur {1}', gib(s.ramUsed), gib(s.ramTotal))),
+      cell(num(s.disk, 1) + ' %', s.disk, t('{0} sur {1}', gib(s.diskUsed), gib(s.diskTotal))),
+      cell([s.load, s.load5, s.load15].map((v) => num(v, 2)).join('  '), undefined, t('Sur 1, 5 et 15 minutes')),
+      cell(s.netRx === null ? '—' : rate(s.netRx + s.netTx), undefined,
+        s.netRx === null ? null : t('Reçu {0}, envoyé {1}', rate(s.netRx), rate(s.netTx))),
+      cell(s.temp === null ? '—' : num(s.temp, 0) + ' °C'),
+      cell(s.battery === null ? '—' : s.battery + ' %' + (s.onBattery ? ' ⚠' : ''), undefined,
+        s.battery === null ? null : s.onBattery ? t('Coupure de courant : sur batterie') : t('Sur secteur')),
+      cell(duration(s.uptime)));
+  };
+  return {
+    node,
+    update() {
+      const focused = document.activeElement?.dataset?.system;
+      body.replaceChildren(...state.systems.map(row));
+      if (focused) body.querySelector(`[data-system="${focused}"]`)?.focus({ preventScroll: true });
+    },
+  };
+}
+
+const GAME_STATES = {
+  running: [t('En marche'), 'up'], offline: [t('Arrêté'), 'off'], starting: [t('Démarrage'), 'warn'], stopping: [t('Arrêt en cours'), 'warn'],
+  suspended: [t('Suspendu'), 'down'], installing: [t('Installation'), 'warn'], failed: [t('Installation échouée'), 'down'],
+  restoring: [t('Restauration'), 'warn'], transferring: [t('Transfert'), 'warn'], maintenance: [t('Maintenance'), 'warn'], unknown: [t('Inconnu'), 'off'],
+};
+
+function gamesTable() {
+  const columns = [t('Serveur'), t('État'), 'CPU', t('Mémoire'), t('Disque'), t('Allumé depuis'), t('Adresse')];
+  const head = el('tr', {}, columns.map((label) => el('th', { scope: 'col' }, label)));
+  const body = el('tbody', {});
+  const problem = el('p', { class: 'error', role: 'status', hidden: true });
+  const title = el('h2', {});
+  const node = el('section', {}, title, problem,
+    el('div', { class: 'systems games' }, el('table', {}, el('thead', {}, head), body)));
+  const cell = (value, percent, title) => el('td', { title },
+    el('span', { class: 'sysvalue' }, value, percent === undefined ? null : meter(percent)));
+  const used = (value, limit) => cell(bytes(value), limit ? (100 * value) / limit : undefined,
+    limit ? t('{0} sur {1}', bytes(value), bytes(limit)) : t('Sans limite'));
+  const row = (g) => {
+    const [label, tone] = GAME_STATES[g.state] || GAME_STATES.unknown;
+    const live = g.measured && g.state !== 'offline';
+    return el('tr', {},
+      el('th', { scope: 'row', title: g.node }, g.link ? el('a', { href: g.link, target: '_blank', rel: 'noopener' }, g.name) : g.name),
+      cell([el('span', { class: 'dot-' + tone, 'aria-hidden': 'true' }), label]),
+      live ? cell(num(g.cpu, 1) + ' %', g.cpuLimit ? (100 * g.cpu) / g.cpuLimit : undefined,
+        g.cpuLimit ? t('Limite : {0} %', g.cpuLimit) : t('Sans limite')) : cell('—'),
+      live ? used(g.memory, g.memoryLimit) : cell('—'),
+      g.measured ? used(g.disk, g.diskLimit) : cell('—'),
+      cell(live && g.uptime ? duration(g.uptime) : '—'),
+      el('td', { class: 'address' }, g.address || '—'));
+  };
+  return {
+    node,
+    update(games, name) {
+      title.textContent = name;
+      problem.hidden = !games.error;
+      problem.textContent = games.error;
+      head.lastChild.hidden = !state.user;
+      body.replaceChildren(...games.servers.map(row));
+      for (const tr of body.children) tr.lastChild.hidden = !state.user;
+      if (!games.servers.length && !games.error) {
+        body.append(el('tr', {}, el('td', { colspan: columns.length, class: 'muted' },
+          games.loading ? t('Lecture du panel…') : t('Aucun serveur sur ce compte.'))));
+      }
+    },
+  };
+}
+
+function gamesSection() {
+  const node = el('div', {});
+  let tables = [];
+  return {
+    node,
+    update(games) {
+      const panels = games ? games.panels : [];
+      if (tables.length !== panels.length) {
+        tables = panels.map(gamesTable);
+        node.replaceChildren(...tables.map((table) => table.node));
+      }
+      panels.forEach((p, i) => tables[i].update(p, panels.length > 1 ? p.name : t('Serveurs de jeu')));
+    },
+  };
+}
+
+function sparkline(times, values) {
+  const known = values ? values.filter((v) => v !== null) : [];
+  if (known.length < 2) return el('span', { class: 'muted' }, '—');
+  const W = 120, H = 28, top = Math.max(...known) * 1.2 || 1;
+  const first = times[0], span = times[times.length - 1] - first || 1;
+  const points = [];
+  values.forEach((v, i) => {
+    if (v !== null) points.push([((times[i] - first) / span) * W, H - 1 - (v / top) * (H - 2)]);
+  });
+  const line = points.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
+  const label = t('Dernière heure : de {0} à {1}', bytes(Math.min(...known)), bytes(Math.max(...known)));
+  return el('svg:svg', { viewBox: `0 0 ${W} ${H}`, class: 'spark', role: 'img', 'aria-label': label },
+    el('svg:title', {}, label),
+    el('svg:path', { d: `${line}L${points[points.length - 1][0].toFixed(1)} ${H}L${points[0][0].toFixed(1)} ${H}Z`, class: 'spark-area' }),
+    el('svg:path', { d: line, class: 'spark-line' }));
+}
+
+const dockerSystems = () => state.systems.filter((s) => (s.id === 0 ? state.docker : s.docker));
+
+function servicesPanel() {
+  const columns = [
+    { key: 'name', label: t('Service'), value: (s) => s.name.toLowerCase() },
+    { key: 'cpu', label: 'CPU', value: (s) => s.cpu ?? -1 },
+    { key: 'mem', label: t('Mémoire'), value: (s) => s.mem },
+    { key: 'net', label: t('Réseau'), value: (s) => (s.rx === null ? -1 : s.rx + s.tx) },
+  ];
+  let sort = 'mem', ascending = false;
+  let data = null, history = { t: [], list: [] }, historyAt = 0, busy = false;
+  let system = Number(sessionStorage.getItem('conso-systeme') || 0);
+  const picker = el('select', { class: 'period', 'aria-label': t('Machine'), onchange: (e) => {
+    system = Number(e.target.value);
+    sessionStorage.setItem('conso-systeme', system);
+    historyAt = 0;
+    load();
+  } });
+  const pickerRow = el('div', { class: 'toolbar' }, picker);
+  const choose = () => {
+    const options = dockerSystems();
+    if (options.length && !options.some((s) => s.id === system)) {
+      system = options[0].id;
+      historyAt = 0;
+    }
+    const signature = options.map((s) => s.id + s.name).join() + system;
+    pickerRow.hidden = options.length < 2;
+    if (picker.dataset.signature === signature) return;
+    picker.dataset.signature = signature;
+    picker.replaceChildren(...options.map((s) => el('option', { value: s.id, selected: s.id === system }, s.name)));
+  };
+  const summary = el('div', { class: 'summary' }, el('p', { class: 'muted' }, t('Mesure en cours…')));
+  const body = el('tbody', {});
+  const headers = columns.map((c) => el('th', { class: 'col-' + c.key, scope: 'col' },
+    el('button', { type: 'button', onclick: () => {
+      ascending = sort === c.key ? !ascending : c.key === 'name';
+      sort = c.key;
+      draw();
+    } }, c.label)));
+  const table = el('table', { class: 'services' },
+    el('thead', {}, el('tr', {}, headers, el('th', { class: 'col-spark', scope: 'col' }, t('Mémoire, 1 h')))), body);
+  const node = el('div', {}, pickerRow, summary, el('section', { class: 'panel services-panel' }, table));
+
+  const stat = (label, value, detail) => el('div', { class: 'panel' }, el('small', {}, label), el('strong', {}, value), el('span', {}, detail));
+
+  function draw() {
+    if (!data) return;
+    const list = data.services;
+    const used = list.reduce((a, s) => a + s.mem, 0);
+    const cpu = list.reduce((a, s) => a + (s.cpu || 0), 0);
+    const rx = list.reduce((a, s) => a + (s.rx || 0), 0), tx = list.reduce((a, s) => a + (s.tx || 0), 0);
+    summary.replaceChildren(
+      stat(t('Services en marche'), String(list.length), t('conteneurs Docker')),
+      stat(t('Mémoire'), bytes(used), t('de {0}, soit {1} %', gib(data.ramTotal), num((100 * used) / (data.ramTotal || 1), 1))),
+      stat('CPU', num(cpu, 1) + ' %', t('de toute la machine')),
+      stat(t('Réseau'), rate(rx + tx), `↓ ${rate(rx)}   ↑ ${rate(tx)}`));
+
+    const column = columns.find((c) => c.key === sort);
+    const sorted = list.slice().sort((a, b) => {
+      const x = column.value(a), y = column.value(b);
+      return (x > y ? 1 : x < y ? -1 : 0) * (ascending ? 1 : -1);
+    });
+    headers.forEach((th, i) => {
+      th.setAttribute('aria-sort', columns[i].key === sort ? (ascending ? 'ascending' : 'descending') : 'none');
+    });
+    const biggest = Math.max(1, ...list.map((s) => s.mem));
+    body.replaceChildren(...sorted.map((s) => {
+      const fill = el('span', {});
+      fill.style.width = (100 * s.mem) / biggest + '%';
+      const past = history.list.find((c) => c.name === s.name);
+      return el('tr', { title: t('{0} consomme {1} de {2}', s.name, bytes(s.mem), gib(data.ramTotal)) },
+        el('th', { class: 'col-name', scope: 'row' }, el('span', { class: 'dot-up', 'aria-hidden': 'true' }), s.name),
+        el('td', { class: 'col-cpu' }, s.cpu === null ? '—' : num(s.cpu, 1) + ' %'),
+        el('td', { class: 'col-mem' }, el('div', {}, el('span', {}, bytes(s.mem)), el('span', { class: 'bar' }, fill))),
+        el('td', { class: 'col-net' }, s.rx === null ? el('span', { class: 'muted', title: t('Partage le réseau de la machine ou n’en a pas') }, '—') : `↓ ${rate(s.rx)}   ↑ ${rate(s.tx)}`),
+        el('td', { class: 'col-spark' }, sparkline(history.t, past?.mem)));
+    }));
+  }
+
+  async function load() {
+    choose();
+    if (busy) return;
+    busy = true;
+    try {
+      if (Date.now() - historyAt > 60000) {
+        history = (await api('GET', 'api/system/history?range=1h&system=' + system)).containers;
+        historyAt = Date.now();
+      }
+      data = await api('GET', 'api/services?system=' + system);
+      draw();
+    } catch (err) {
+      summary.replaceChildren(el('p', { class: 'error' }, err.message));
+    }
+    busy = false;
+  }
+  return { node, load };
+}
+
+function hero() {
+  const time = el('time', {});
+  const date = el('small', {});
+  const tick = () => {
+    const now = new Date();
+    time.textContent = now.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
+    date.textContent = now.toLocaleDateString(LOCALE, { weekday: 'long', day: 'numeric', month: 'long' });
+  };
+  tick();
+  const timer = setInterval(tick, 5000);
+  return {
+    node: el('div', { class: 'hero' }, el('h1', {}), el('span', { class: 'rule' }), el('div', {}, time, date)),
+    close: () => clearInterval(timer),
+  };
+}
+
+async function category(action, values) {
+  await api('POST', 'api/categories', { action, ...values });
+  await refresh(true);
+}
+
+function categoryForm(current) {
+  const name = input('name', current, { required: true, maxlength: 80 });
+  form(current === undefined ? t('Ajouter une catégorie') : t('Renommer la catégorie'), [field(t('Nom'), name)], t('Enregistrer'),
+    () => api('POST', 'api/categories', current === undefined ? { action: 'add', name: name.value } : { action: 'rename', name: current, to: name.value }));
+}
+
+function categorySection(name, cards, index, total) {
+  const label = name || t('Services');
+  const tool = (text, aria, onclick, extra = '') => el('button', { type: 'button', class: 'btn icon-btn ' + extra, 'aria-label': aria, onclick }, text);
+  return el('section', {},
+    el('div', { class: 'category-head' },
+      el('h2', {}, label + (state.ui.hiddenGroups.includes(name) ? t(' (masqué)') : '')),
+      editing ? el('div', { class: 'category-tools' },
+        index > 0 ? tool('↑', t('Monter {0}', label), () => category('move', { name, delta: -1 })) : null,
+        index < total - 1 ? tool('↓', t('Descendre {0}', label), () => category('move', { name, delta: 1 })) : null,
+        name ? tool(t('Renommer'), t('Renommer {0}', label), () => categoryForm(name)) : null,
+        name ? tool(t('Supprimer'), t('Supprimer') + ' ' + label, () => confirmDelete(t('la catégorie « {0} »', name),
+          () => api('POST', 'api/categories', { action: 'delete', name }),
+          t('Ses cartes sont conservées et passent dans « Services ».')), 'danger') : null,
+        tool(t('+ Carte'), t('Ajouter une carte dans {0}', label), () => cardForm({ group: name }))) : null),
+    el('div', { class: 'cards' }, cards.map(cardNode)));
+}
+
+function homeView() {
+  const head = hero();
+  const banner = el('a', { class: 'banner', href: '#/surveillance', hidden: true });
+  const table = systemsTable();
+  const title = el('h2', {});
+  const system = el('div', {}, title, table.node);
+  const grid = el('div', {});
+  const games = gamesSection();
+  let signature = '';
+  main.replaceChildren(head.node, banner, system, games.node, grid);
+  return {
+    close: head.close,
+    update() {
+      const down = state.monitors.filter((m) => m.enabled && m.status === 'down');
+      banner.hidden = !down.length;
+      banner.replaceChildren(el('span', { class: 'status-icon', 'aria-hidden': 'true' }, '✕'),
+        (down.length > 1 ? t('{0} sondes hors ligne : ', down.length) : t('Hors ligne : ')) + down.map((m) => m.name).join(', '));
+      const ui = state.ui;
+      head.node.hidden = !ui.hero;
+      head.node.querySelector('h1').textContent = ui.title;
+      system.hidden = !ui.system;
+      title.textContent = state.systems.length > 1 ? t('Systèmes') : t('État du système');
+      table.update();
+      games.update(state.games);
+      const next = JSON.stringify([state.cards, state.categories, state.user, editing, useLan, ui.hiddenGroups]);
+      if (next !== signature) {
+        signature = next;
+        const byGroup = groupBy(state.cards);
+        const names = state.categories.filter((name) => editing || (byGroup.has(name) && !ui.hiddenGroups.includes(name)));
+        const toolbar = state.user ? el('div', { class: 'toolbar' },
+          el('button', { type: 'button', class: 'btn', onclick: () => { editing = !editing; view.update(); } }, editing ? t('Terminer') : t('Modifier l’accueil')),
+          editing ? el('button', { type: 'button', class: 'btn primary', onclick: () => cardForm() }, t('Ajouter une carte')) : null,
+          editing ? el('button', { type: 'button', class: 'btn', onclick: () => categoryForm() }, t('Ajouter une catégorie')) : null) : null;
+        grid.replaceChildren(...[...names.map((name, i) => categorySection(name, byGroup.get(name) || [], i, names.length)), toolbar].filter(Boolean));
+        if (!state.cards.length && !editing) grid.prepend(el('p', { class: 'empty' }, t('Aucune carte pour le moment.')));
+      }
+      for (const node of grid.querySelectorAll('[data-monitor]')) {
+        const m = state.monitors.find((x) => x.id === Number(node.dataset.monitor));
+        if (m) updateCardState(node, m);
+      }
+    },
+  };
+}
+
+function monitorForm(m = null) {
+  const v = m || { type: 'http', interval: 60, timeout: 10, retries: 2, retryInterval: 60, codes: '200-299', enabled: true, alerts: true };
+  const groups = [...new Set(state.monitors.map((x) => x.group).filter(Boolean))];
+  const hints = { http: 'https://exemple.fr', tcp: t('hôte:port'), ping: t('nom d’hôte ou adresse IP'), docker: t('nom du conteneur') };
+  const target = input('target', v.target, { required: true, maxlength: 500 });
+  const httpOnly = el('div', {}, field(t('Codes HTTP acceptés'), input('codes', v.codes), t('Exemple : 200-299,401')),
+    check('ignoreTls', t('Ne pas vérifier le certificat HTTPS'), v.ignoreTls));
+  const sync = (type) => { target.placeholder = hints[type]; httpOnly.hidden = type !== 'http'; };
+  const type = el('select', { name: 'type', onchange: (e) => sync(e.target.value) },
+    Object.entries(TYPES).filter(([k]) => k !== 'docker' || state.docker || v.type === 'docker').map(([k, label]) => el('option', { value: k, selected: k === v.type }, label)));
+  sync(v.type);
+  const number = (name, min, max) => input(name, v[name], { type: 'number', min, max, required: true });
+  form(m ? t('Modifier la sonde') : t('Ajouter une sonde'), [
+    field(t('Nom'), input('name', v.name, { required: true, maxlength: 80 })),
+    field(t('Type'), type),
+    field(t('Cible'), target),
+    field(t('Groupe'), input('group', v.group, { list: 'monitor-groups', maxlength: 80 })),
+    el('datalist', { id: 'monitor-groups' }, groups.map((g) => el('option', { value: g }))),
+    el('div', { class: 'row' }, field(t('Intervalle (s)'), number('interval', 10, 86400)), field(t('Délai maximum (s)'), number('timeout', 1, 120))),
+    el('div', { class: 'row' }, field(t('Nouveaux essais'), number('retries', 0, 10)), field(t('Entre deux essais (s)'), number('retryInterval', 10, 3600))),
+    httpOnly,
+    check('enabled', t('Sonde active'), v.enabled),
+    check('alerts', t('Envoyer des alertes'), v.alerts),
+  ], t('Enregistrer'), (f) => api(m ? 'PUT' : 'POST', m ? 'api/monitors/' + m.id : 'api/monitors', {
+    name: f.name.value, type: f.type.value, target: f.target.value, group: f.group.value, pos: v.pos || 0,
+    interval: +f.interval.value, timeout: +f.timeout.value, retries: +f.retries.value, retryInterval: +f.retryInterval.value,
+    codes: f.codes.value, ignoreTls: f.ignoreTls.checked, enabled: f.enabled.checked, alerts: f.alerts.checked,
+  }));
+}
+
+const EVENTS = {
+  battery: [t('Coupure de courant'), t('Courant revenu')], disk: [t('Disque plein'), t('Disque normal')],
+  temp: [t('Surchauffe'), t('Température normale')], offline: [t('Injoignable'), t('De retour')], cert: [t('Certificat'), t('Renouvelé')],
+  game: [t('Arrêté'), t('Relancé')],
+};
+
+function eventRow(e, withName) {
+  const up = e.status === 'up';
+  const words = EVENTS[e.type] || [t('Hors ligne'), t('De retour')];
+  const notify = { sent: t('Envoyée'), pending: t('En attente'), skipped: t('Non envoyée'), failed: t('Échec d’envoi') }[e.notify];
+  return el('tr', {}, el('td', {}, dateTime(e.ts)), withName ? el('td', {}, e.name) : null,
+    el('td', {}, badge(up ? { key: 'up', icon: '✓', label: words[1] } : { key: 'down', icon: '✕', label: words[0] })),
+    el('td', {}, up && e.duration && e.type !== 'cert' ? e.message + t(' · pendant ') + duration(e.duration) : e.message),
+    el('td', {}, notify));
+}
+
+function eventTable(events, withName) {
+  if (!events.length) return el('p', { class: 'empty' }, t('Aucune alerte enregistrée.'));
+  return el('div', { class: 'scroll' }, el('table', {},
+    el('thead', {}, el('tr', {}, el('th', {}, t('Date')), withName ? el('th', {}, t('Quoi')) : null, el('th', {}, t('État')), el('th', {}, t('Raison')), el('th', {}, t('Alerte')))),
+    el('tbody', {}, events.map((e) => eventRow(e, withName)))));
+}
+
+const certDays = (m) => Math.floor((m.certExpiry - state.now) / 86400);
+const certSoon = (m) => m.certExpiry && !m.ignoreTls && certDays(m) < state.certDays;
+
+function monitorDetail(id) {
+  let range = '24h';
+  const info = el('p', { class: 'muted' });
+  const chartBox = el('div', {});
+  const actions = el('div', { class: 'toolbar' });
+  const events = el('div', {});
+  const node = el('div', { class: 'detail' },
+    el('div', { class: 'toolbar' }, segmented(RANGES, range, (r) => { range = r; load(); })),
+    info, el('h4', {}, t('Temps de réponse '), el('span', { class: 'legend' }, el('span', { class: 'failkey' }), t('échec'))),
+    chartBox, actions, el('h4', {}, t('Dernières pannes')), events);
+
+  async function load() {
+    try {
+      const [h, ev] = await Promise.all([api('GET', `api/monitors/${id}/history?range=${range}`), api('GET', 'api/events?monitor=' + id)]);
+      const m = state.monitors.find((x) => x.id === id);
+      if (!m) return;
+      const certificate = m.certExpiry ? t(' · certificat valable jusqu’au {0} ({1} j)', new Date(m.certExpiry * 1000).toLocaleDateString(LOCALE), certDays(m)) : '';
+      info.textContent = t('Disponibilité sur la période : {0} · {1} · {2} · dernier message : {3}', pct(h.uptime), TYPES[m.type], m.target, m.lastMsg || '—') + certificate;
+      areaChart(chartBox, {
+        times: h.points.map((p) => p.t), from: h.from, to: h.to, step: h.step, title: t('Temps de réponse'),
+        series: [{ name: t('Temps de réponse'), color: COLORS[0], values: h.points.map((p) => p.ms) }],
+        fails: h.points.map((p) => p.fails), fmt: (v) => num(v, v < 10 ? 1 : 0) + ' ms',
+      });
+      events.replaceChildren(eventTable(ev.slice(0, 10), false));
+    } catch (err) {
+      info.textContent = err.message;
+    }
+  }
+
+  function update(m) {
+    const signature = JSON.stringify([state.user, m.enabled]);
+    if (actions.dataset.signature === signature) return;
+    actions.dataset.signature = signature;
+    actions.replaceChildren();
+    if (!state.user) return;
+    const current = () => state.monitors.find((x) => x.id === id);
+    actions.append(
+      el('button', { type: 'button', class: 'btn', onclick: async () => { await api('POST', `api/monitors/${id}/check`, {}); setTimeout(() => { refresh(true); load(); }, 1500); } }, t('Tester maintenant')),
+      el('button', { type: 'button', class: 'btn', onclick: () => monitorForm(current()) }, t('Modifier')),
+      el('button', { type: 'button', class: 'btn', onclick: async () => { const c = current(); await api('PUT', 'api/monitors/' + id, { ...c, enabled: !c.enabled, beats: undefined }); await refresh(true); } }, m.enabled ? t('Mettre en pause') : t('Reprendre')),
+      el('button', { type: 'button', class: 'btn danger', onclick: () => confirmDelete(t('la sonde « {0} »', current().name), () => api('DELETE', 'api/monitors/' + id)) }, t('Supprimer')));
+  }
+
+  return { id, node, load, update };
+}
+
+function beatsNode(beats) {
+  const box = el('span', { class: 'beats', 'aria-hidden': 'true' });
+  for (let i = beats.length; i < 40; i++) box.append(el('i', { class: 'none' }));
+  for (const b of beats) {
+    box.append(el('i', { class: b.ok ? 'up' : 'down', title: dateTime(b.t) + (b.ok ? ` · ${b.ms} ms` : t(' · échec')) }));
+  }
+  return box;
+}
+
+function monitorsView() {
+  let tab = sessionStorage.getItem('onglet') === 'conso' ? 'conso' : 'sondes';
+  const tabs = segmented([['sondes', t('Sondes')], ['conso', t('Consommation')]], tab, (v) => {
+    tab = v;
+    sessionStorage.setItem('onglet', v);
+    update();
+  });
+  tabs.setAttribute('aria-label', t('Vue'));
+  const services = servicesPanel();
+  const head = el('div', { class: 'toolbar' });
+  const list = el('div', {});
+  let detail = null, timer = null;
+  main.replaceChildren(el('h1', {}, t('Surveillance')), el('div', { class: 'toolbar' }, tabs), head, list, services.node);
+
+  function toggle(id) {
+    detail = detail && detail.id === id ? null : monitorDetail(id);
+    update();
+    if (detail) detail.load();
+  }
+
+  function update() {
+    const available = dockerSystems().length > 0;
+    const view = available ? tab : 'sondes';
+    tabs.parentElement.hidden = !available;
+    services.node.hidden = view !== 'conso';
+    head.hidden = list.hidden = view !== 'sondes';
+    if (view === 'conso') {
+      services.load();
+      return;
+    }
+    const up = state.monitors.filter((m) => m.enabled && m.status === 'up').length;
+    head.replaceChildren(el('span', { class: 'muted grow' }, t('{0} sondes, {1} en ligne', state.monitors.length, up)),
+      ...(state.user ? [el('button', { type: 'button', class: 'btn primary', onclick: () => monitorForm() }, t('Ajouter une sonde'))] : []));
+    const focused = document.activeElement?.dataset?.row;
+    const sections = [...groupBy(state.monitors)].map(([name, items]) => el('section', {}, el('h2', {}, name || t('Sans groupe')),
+      el('div', { class: 'list' }, items.map((m) => {
+        const open = detail && detail.id === m.id;
+        const status = statusOf(m);
+        const uptime = status.key === 'up' ? pct(m.uptime24h) : status.label;
+        const row = el('button', { type: 'button', class: 'monitor', 'aria-expanded': String(!!open), 'data-row': m.id, onclick: () => toggle(m.id) },
+          el('span', { class: 'pill status-' + status.key, title: status.label + t(' · disponibilité sur 24 h') }, uptime),
+          el('span', { class: 'monitor-name' }, el('strong', {}, m.name),
+            el('small', {}, TYPES[m.type], certSoon(m) ? el('span', { class: 'cert-soon' }, t(' · certificat : {0} j', Math.max(certDays(m), 0))) : null)),
+          beatsNode(m.beats),
+          el('span', { class: 'latency' }, m.status === 'up' && m.fails === 0 ? m.lastMs + ' ms' : '—'));
+        if (open) detail.update(m);
+        return el('div', {}, row, open ? detail.node : null);
+      }))));
+    list.replaceChildren(...sections);
+    if (focused) list.querySelector(`[data-row="${focused}"]`)?.focus({ preventScroll: true });
+    if (!state.monitors.length) list.append(el('p', { class: 'empty' }, t('Aucune sonde pour le moment.')));
+  }
+
+  timer = setInterval(() => { if (detail && !document.hidden && tooltip.hidden) detail.load(); }, 60000);
+  return { update, close: () => clearInterval(timer) };
+}
+
+const PERIODS = [['1h', t('1 heure')], ['12h', t('12 heures')], ['24h', t('24 heures')], ['7j', t('7 jours')], ['30j', t('30 jours')], ['90j', t('90 jours')]];
+
+function chartCard(title, subtitle, filterable, onFilter) {
+  const box = el('div', {});
+  const filter = filterable ? el('input', { type: 'search', class: 'filter', placeholder: t('Filtrer…'), 'aria-label': t('Filtrer : ') + title, oninput: onFilter }) : null;
+  const node = el('section', { class: 'panel chart-card' }, el('div', { class: 'card-head' }, el('div', {}, el('h3', {}, title), el('p', {}, subtitle)), filter), box);
+  return { node, box, filter };
+}
+
+const findSystem = (id) => state.systems.find((s) => s.id === id) || state.systems[0];
+
+function systemHeader(id, range, onRange) {
+  const line = el('div', { class: 'facts' });
+  const period = el('select', { class: 'period', 'aria-label': t('Période'), onchange: (e) => onRange(e.target.value) },
+    PERIODS.map(([v, label]) => el('option', { value: v, selected: v === range }, label)));
+  const machine = state.systems.length > 1 ? el('select', {
+    class: 'period', 'aria-label': t('Système'),
+    onchange: (e) => { sessionStorage.setItem('systeme', e.target.value); route(); },
+  }, state.systems.map((s) => el('option', { value: s.id, selected: s.id === id }, s.name))) : null;
+  const name = el('h1', {});
+  return {
+    node: el('section', { class: 'panel system-head' }, el('div', {}, name, line), el('div', { class: 'selects' }, machine, period)),
+    update() {
+      const system = findSystem(id), s = system.sample, info = system.info;
+      name.textContent = system.name;
+      line.replaceChildren(...[
+        el('span', {}, el('span', { class: system.online ? 'dot-up' : 'dot-down', 'aria-hidden': 'true' }), system.online ? t('En ligne') : t('Hors ligne')),
+        system.online && s ? el('span', { title: t('Allumé depuis') }, duration(s.uptime)) : null,
+        info.os ? el('span', {}, info.os) : null,
+        info.cpu ? el('span', { title: info.cores + t(' fils d’exécution') }, info.cpu) : null,
+        s ? el('span', { title: t('Mémoire') }, gib(s.ramTotal)) : null,
+      ].filter(Boolean));
+    },
+  };
+}
+
+function systemView() {
+  const id = findSystem(Number(sessionStorage.getItem('systeme') || 0)).id;
+  let range = sessionStorage.getItem('periode') || '1h', data = null;
+  const head = systemHeader(id, range, (r) => { range = r; sessionStorage.setItem('periode', r); load(); });
+  const draw = () => { if (data) drawSystem(data, cards); };
+  const cards = {
+    cpu: chartCard(t('Utilisation du CPU'), t('Utilisation moyenne du CPU à l’échelle du système')),
+    ccpu: chartCard(t('Utilisation du CPU Docker'), t('Utilisation moyenne du CPU des conteneurs'), true, draw),
+    mem: chartCard(t('Utilisation de la mémoire'), t('Mémoire utilisée et cache de fichiers')),
+    cmem: chartCard(t('Utilisation de la mémoire Docker'), t('Utilisation de la mémoire des conteneurs'), true, draw),
+    disk: chartCard(t('Utilisation du disque racine'), t('Espace occupé sur le disque système')),
+    io: chartCard(t('E/S du disque racine'), t('Débit de lecture et d’écriture')),
+    net: chartCard(t('Bande passante'), t('Trafic réseau des interfaces physiques')),
+    cnet: chartCard(t('Entrée/Sortie réseau Docker'), t('Trafic réseau des conteneurs'), true, draw),
+    load: chartCard(t('Charge moyenne'), t('Sur 1, 5 et 15 minutes')),
+    temp: chartCard(t('Température'), t('Processeur')),
+    swap: chartCard(t('Utilisation du swap'), t('Espace d’échange utilisé')),
+    bat: chartCard(t('Batterie'), t('Charge de la batterie')),
+  };
+  if (!dockerSystems().some((s) => s.id === id)) {
+    for (const key of ['ccpu', 'cmem', 'cnet']) delete cards[key];
+  }
+  const sample = findSystem(id).sample;
+  if (sample?.temp === null) delete cards.temp;
+  if (sample?.battery === null) delete cards.bat;
+  main.replaceChildren(head.node, el('div', { class: 'charts' }, Object.values(cards).map((c) => c.node)));
+
+  async function load() {
+    try {
+      data = await api('GET', `api/system/history?range=${range}&system=${id}`);
+      draw();
+    } catch (err) {
+      cards.cpu.box.replaceChildren(el('p', { class: 'error' }, err.message));
+    }
+  }
+
+  const timer = setInterval(() => { if (!document.hidden && tooltip.hidden) load(); }, 30000);
+  window.addEventListener('resize', draw);
+  load();
+  return {
+    update: () => head.update(),
+    close: () => { clearInterval(timer); window.removeEventListener('resize', draw); },
+  };
+}
+
+function drawSystem(data, cards) {
+  const { from, to, step, totals, host, containers } = data;
+  const percent = (v, axis) => num(v, !axis && v >= 10 ? 0 : 1) + ' %';
+  const size = (v, axis) => (v === 0 ? '0' : v >= 2 ** 30 ? num(v / 2 ** 30, 1) + t(' Gio') : num(v / 2 ** 20, axis || v >= 10 * 2 ** 20 ? 0 : 1) + t(' Mio'));
+  const speed = (v) => rate(v);
+  const plain = (v) => num(v, v >= 10 ? 0 : 1);
+  const degrees = (v) => num(v, 0) + ' °C';
+  const one = (card, list, options) => cards[card] && areaChart(cards[card].box, {
+    times: host.t, from, to, step, title: cards[card].node.querySelector('h3').textContent,
+    series: list.map(([name, key, color]) => ({ name, color, values: host.v[key] })), ...options,
+  });
+
+  one('cpu', [['CPU', 'cpu', COLORS[0]]], { fmt: percent });
+  one('mem', [[t('Utilisée'), 'mem', '#2fbf8b'], [t('Cache'), 'cache', '#1f6f55']], { fmt: size, max: totals.mem, stacked: true });
+  one('disk', [[t('Occupé'), 'disk', COLORS[6]]], { fmt: size, max: totals.disk });
+  one('io', [[t('Écriture'), 'dwrite', COLORS[1]], [t('Lecture'), 'dread', COLORS[0]]], { fmt: speed, unit: 1000 });
+  one('net', [[t('Envoyé'), 'tx', COLORS[2]], [t('Reçu'), 'rx', COLORS[4]]], { fmt: speed, unit: 1000 });
+  one('load', [['1 min', 'load1', COLORS[0]], ['5 min', 'load5', COLORS[1]], ['15 min', 'load15', COLORS[2]]], { fmt: plain });
+  one('temp', [[t('Température'), 'temp', COLORS[1]]], { fmt: degrees });
+  one('swap', [['Swap', 'swap', COLORS[4]]], { fmt: size, max: totals.swap || null, unit: 2 ** 20 });
+  one('bat', [[t('Batterie'), 'bat', COLORS[5]]], { fmt: percent, max: 100 });
+
+  const average = (values) => values.reduce((a, v) => a + (v || 0), 0) / (values.length || 1);
+  const ranked = containers.list.slice().sort((a, b) => average(b.mem) - average(a.mem));
+  const colors = new Map(ranked.slice(0, 7).map((c, i) => [c.name, COLORS[i]]));
+  for (const [card, key, fmt, unit] of [['ccpu', 'cpu', percent, 1], ['cmem', 'mem', size, 2 ** 20], ['cnet', 'net', speed, 1000]]) {
+    if (!cards[card]) continue;
+    const wanted = cards[card].filter.value.trim().toLowerCase();
+    let series;
+    if (wanted) {
+      series = ranked.filter((c) => c.name.toLowerCase().includes(wanted))
+        .map((c) => ({ name: c.name, color: colors.get(c.name) || COLORS[7], values: c[key] }));
+    } else {
+      series = ranked.slice(0, 7).map((c) => ({ name: c.name, color: colors.get(c.name), values: c[key] }));
+      const rest = ranked.slice(7);
+      if (rest.length) {
+        series.push({
+          name: t('Autres ({0})', rest.length), color: OTHER,
+          values: containers.t.map((t, i) => (rest.every((c) => c[key][i] === null) ? null : rest.reduce((a, c) => a + (c[key][i] || 0), 0))),
+        });
+      }
+    }
+    areaChart(cards[card].box, {
+      times: containers.t, series, from, to, step, fmt, unit, stacked: true, legend: true,
+      title: cards[card].node.querySelector('h3').textContent,
+    });
+  }
+}
+
+function journalView() {
+  const box = el('div', { class: 'panel' });
+  main.replaceChildren(el('h1', {}, t('Journal des alertes')), box);
+  const load = async () => {
+    try {
+      box.replaceChildren(eventTable(await api('GET', 'api/events'), true));
+    } catch (err) {
+      box.replaceChildren(el('p', { class: 'error' }, err.message));
+    }
+  };
+  load();
+  const timer = setInterval(() => { if (!document.hidden) load(); }, 30000);
+  return { update() {}, close: () => clearInterval(timer) };
+}
+
+function applyUI() {
+  const { title, background } = state.ui;
+  document.title = title;
+  $('#brand').textContent = title;
+  const root = document.documentElement.style;
+  if (background) root.setProperty('--background', `url("${new URL('api/background?v=' + background, location.href).href}")`);
+  else root.removeProperty('--background');
+}
+
+async function sendBackground(file) {
+  const res = await fetch('api/settings/background', { method: 'POST', headers: { 'X-Vigie': '1', 'X-Lang': LANG }, body: file });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || t('Erreur {0}', res.status));
+}
+
+function settingsPanel(title, ...content) {
+  const message = el('p', { role: 'status', class: 'muted message' });
+  const run = async (action, done = t('Enregistré.')) => {
+    message.textContent = '…';
+    try {
+      await action();
+      await refresh(true);
+      message.textContent = done;
+    } catch (err) {
+      message.textContent = err.message;
+    }
+  };
+  const node = el('section', { class: 'panel' }, el('h3', {}, title));
+  return { node, run, message, add: (...children) => node.append(...children.filter(Boolean), message) };
+}
+
+function toggle(label, checked, onChange) {
+  const box = check('', label, checked);
+  box.firstChild.addEventListener('change', (e) => onChange(e.target.checked));
+  return box;
+}
+
+const save = (values) => api('PUT', 'api/settings', values);
+
+function appearancePanel(ui, rerender) {
+  const panel = settingsPanel(t('Apparence'));
+  const title = input('title', ui.title, { maxlength: 40 });
+  const host = input('host', ui.host, { maxlength: 40 });
+  const file = el('input', {
+    type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml',
+    onchange: () => file.files[0] && panel.run(async () => { await sendBackground(file.files[0]); await rerender(); }, t('Fond changé.')),
+  });
+  panel.add(
+    el('div', { class: 'row' }, field(t('Titre'), title), field(t('Nom de la machine'), host)),
+    el('div', { class: 'toolbar' }, el('button', { type: 'button', class: 'btn primary', onclick: () => panel.run(() => save({ title: title.value, host: host.value })) }, t('Enregistrer les noms'))),
+    field(t('Langue de cette installation'), el('select', {
+      onchange: (e) => panel.run(async () => {
+        await save({ language: e.target.value });
+        setLanguage(e.target.value);
+      }),
+    }, el('option', { value: 'fr', selected: ui.language === 'fr' }, 'Français'), el('option', { value: 'en', selected: ui.language === 'en' }, 'English')),
+    t('Utilisée pour les alertes, les messages des sondes et par défaut à l’écran.')),
+    field(t('Fond d’écran'), file, t('PNG, JPEG, WebP, GIF ou SVG, 8 Mo au maximum.')),
+    ui.background ? el('div', { class: 'toolbar' }, el('button', {
+      type: 'button', class: 'btn',
+      onclick: () => panel.run(async () => { await api('DELETE', 'api/settings/background'); await rerender(); }, t('Fond d’origine rétabli.')),
+    }, t('Revenir au fond d’origine'))) : null);
+  return panel.node;
+}
+
+const choices = (...items) => el('div', { class: 'choices' }, items);
+
+function homePanel(ui) {
+  const panel = settingsPanel(t('Accueil'));
+  let hiddenGroups = ui.hiddenGroups.slice();
+  const groups = state.categories;
+  panel.add(
+    choices(
+      toggle(t('Titre et heure'), ui.hero, (on) => panel.run(() => save({ hero: on }))),
+      toggle(t('Tableau des systèmes'), ui.system, (on) => panel.run(() => save({ system: on })))),
+    groups.length ? el('h4', {}, t('Catégories affichées')) : null,
+    el('div', { class: 'choices' }, groups.map((g) => toggle(g || t('Services'), !hiddenGroups.includes(g), (on) => {
+      hiddenGroups = hiddenGroups.filter((x) => x !== g);
+      if (!on) hiddenGroups.push(g);
+      panel.run(() => save({ hiddenGroups }));
+    }))));
+  return panel.node;
+}
+
+function containersPanel(settings) {
+  const panel = settingsPanel(t('Conteneurs Docker'));
+  let hidden = settings.containers.filter((c) => c.hidden).map((c) => c.name);
+  panel.add(
+    settings.docker ? null : el('p', { class: 'muted' }, t('Vigie n’a pas accès à Docker. C’est facultatif : le fichier README explique comment l’activer.')),
+    settings.containers.length ? el('p', { class: 'muted' }, t('Les conteneurs décochés disparaissent des graphiques et du tableau de consommation.')) : null,
+    choices(settings.containers.map((c) => {
+      const tile = toggle(c.name, !c.hidden, (on) => {
+        hidden = hidden.filter((x) => x !== c.name);
+        if (!on) hidden.push(c.name);
+        panel.run(() => save({ hiddenContainers: hidden }));
+      });
+      if (settings.docker && !c.running) tile.append(el('small', {}, t('arrêté')));
+      return tile;
+    })));
+  return panel.node;
+}
+
+const CHANNELS = {
+  discord: { label: 'Discord', fields: [['url', t('Adresse du webhook'), 'password', 'https://discord.com/api/webhooks/…']] },
+  telegram: {
+    label: 'Telegram',
+    help: t('Crée un bot avec @BotFather, envoie-lui un message, puis relève l’identifiant de la discussion.'),
+    fields: [['token', t('Jeton du bot'), 'password'], ['chat', t('Identifiant de la discussion'), 'text', t('123456789 ou @canal')]],
+  },
+  email: {
+    label: 'E-mail',
+    fields: [['host', t('Serveur SMTP'), 'text', 'smtp.exemple.com'], ['port', t('Port'), 'number', '587'], ['security', t('Chiffrement'), 'select'],
+      ['username', t('Nom d’utilisateur (facultatif)'), 'text'], ['password', t('Mot de passe'), 'password'],
+      ['from', t('Expéditeur'), 'text', 'vigie@exemple.com'], ['to', t('Destinataires'), 'text', t('séparés par des virgules')]],
+  },
+  ntfy: {
+    label: 'ntfy',
+    fields: [['server', t('Serveur'), 'url', 'https://ntfy.sh'], ['topic', t('Sujet'), 'text'], ['token', t('Jeton (facultatif)'), 'password']],
+  },
+  webhook: {
+    label: 'Webhook',
+    help: t('Reçoit en POST un JSON : status, name, message, target, duration, time.'),
+    fields: [['url', t('Adresse'), 'url', 'https://…']],
+  },
+};
+
+function channelForm(rerender) {
+  const box = el('div', {});
+  let inputs = {};
+  const show = (type) => {
+    inputs = {};
+    box.replaceChildren(CHANNELS[type].help ? el('p', { class: 'muted' }, CHANNELS[type].help) : '',
+      ...CHANNELS[type].fields.map(([key, label, kind, placeholder]) => {
+        inputs[key] = kind === 'select'
+          ? el('select', {}, [['starttls', 'STARTTLS (port 587)'], ['tls', 'TLS (port 465)'], ['none', t('Aucun')]].map(([v, t]) => el('option', { value: v }, t)))
+          : input(key, key === 'port' ? '587' : '', { type: kind, placeholder, autocomplete: kind === 'password' ? 'new-password' : 'off' });
+        return field(label, inputs[key]);
+      }));
+  };
+  const name = input('name', '', { required: true, maxlength: 40 });
+  const type = el('select', { name: 'type', onchange: (e) => show(e.target.value) },
+    Object.entries(CHANNELS).map(([k, c]) => el('option', { value: k }, c.label)));
+  show('discord');
+  form(t('Ajouter un moyen d’alerte'), [field(t('Nom'), name), field(t('Type'), type), box], t('Ajouter'), async () => {
+    const config = Object.fromEntries(Object.entries(inputs).map(([k, node]) => [k, node.value]));
+    await api('POST', 'api/channels', { name: name.value, type: type.value, config });
+    await rerender();
+  });
+}
+
+const item = (title, detail, ...actions) => el('div', { class: 'item' },
+  el('div', { class: 'item-name' }, el('strong', {}, title), el('small', {}, detail)), el('div', { class: 'item-actions' }, actions));
+
+const button = (text, onclick, extra = '') => el('button', { type: 'button', class: 'btn ' + extra, onclick }, text);
+
+const RULES = [
+  { key: 'battery', title: t('Coupure de courant'), detail: t('Une machine portable passe sur batterie') },
+  { key: 'disk', title: t('Disque presque plein'), detail: t('Au-delà du seuil pendant 2 minutes'), number: 'diskPct', unit: '%', min: 50, max: 99 },
+  { key: 'temp', title: t('Température élevée'), detail: t('Au-delà du seuil pendant 2 minutes'), number: 'tempC', unit: '°C', min: 40, max: 110 },
+  { key: 'offline', title: t('Machine injoignable'), detail: t('Un agent ne donne plus de nouvelles'), number: 'offlineMin', unit: 'min', min: 1, max: 60 },
+  { key: 'game', title: t('Serveur de jeu arrêté'), detail: t('Un serveur Pterodactyl qui tournait reste arrêté une minute') },
+  { key: 'cert', title: t('Certificat HTTPS bientôt expiré'), detail: t('Pour les sondes HTTPS'), number: 'certDays', unit: t('jours avant'), min: 1, max: 60 },
+];
+
+function ruleRow(panel, rules, r) {
+  const threshold = r.number ? el('input', {
+    type: 'number', class: 'threshold', min: r.min, max: r.max, value: rules[r.number], 'aria-label': r.title + t(' : seuil'),
+    onchange: (e) => panel.run(() => save({ rules: { [r.number]: Number(e.target.value) } })),
+  }) : null;
+  return item(r.title, r.detail,
+    threshold, r.number ? el('span', { class: 'muted' }, r.unit) : null,
+    toggle(t('Actif'), rules[r.key], (on) => panel.run(() => save({ rules: { [r.key]: on } }))));
+}
+
+function routesPanel(settings, rerender) {
+  const panel = settingsPanel(t('Qui reçoit quoi'));
+  const { channels, routes } = settings;
+  if (channels.length < 2) {
+    panel.add(el('p', { class: 'muted' }, t('Ajoute au moins deux moyens d’alerte pour choisir qui reçoit quoi.')));
+    return panel.node;
+  }
+  const fallback = channels.filter((c) => c.default).map((c) => c.name).join(', ') || t('personne');
+  const row = (source, name, detail) => {
+    const chosen = routes[source] || [];
+    return item(name, chosen.length ? detail : [detail, t('par défaut : {0}', fallback)].filter(Boolean).join(' · '),
+      channels.map((c) => el('button', {
+        type: 'button', class: 'btn chip', 'aria-pressed': String(chosen.includes(c.id)),
+        onclick: () => panel.run(async () => {
+          const next = chosen.includes(c.id) ? chosen.filter((id) => id !== c.id) : [...chosen, c.id];
+          await api('PUT', 'api/routes', { source, channels: next });
+          await rerender();
+        }),
+      }, c.name)));
+  };
+  const group = (title, rows) => (rows.length ? [el('h4', {}, title), ...rows] : []);
+  panel.add(
+    el('p', { class: 'muted' }, t('Sans choix, l’alerte part vers les moyens « par défaut ». Un choix ici remplace le défaut pour cette ligne.')),
+    ...group(t('Sondes'), state.monitors.map((m) => row('mon:' + m.id, m.name, TYPES[m.type]))),
+    ...group(t('Machines'), state.systems.map((s) => row('sys:' + s.id, s.name, ''))),
+    ...group(t('Serveurs de jeu'), settings.pterodactyl.panels.flatMap((p) => [
+      row('panel:' + p.id, t('Tous les serveurs de « {0} »', p.name), ''),
+      ...p.servers.map((g) => row(`game:${p.id}:${g.id}`, g.name, p.name)),
+    ])));
+  return panel.node;
+}
+
+function discordInline(line) {
+  const readable = line.replace(/<@&\d+>/g, '@' + t('rôle')).replace(/<@\d+>/g, '@' + t('membre'));
+  const out = [];
+  let bold = false;
+  for (const part of readable.split(/(\\.|\*\*)/)) {
+    if (part === '**') bold = !bold;
+    else if (part) {
+      const value = part.length === 2 && part[0] === '\\' ? part[1] : part;
+      out.push(bold ? el('strong', {}, value) : value);
+    }
+  }
+  return out;
+}
+
+function discordPreview(message) {
+  const lines = (content) => content.split('\n').map((line) => {
+    for (const [prefix, kind] of [['### ', 'd-sub'], ['# ', 'd-title'], ['-# ', 'd-small'], ['> ', 'd-quote']]) {
+      if (line.startsWith(prefix)) return el('div', { class: kind }, discordInline(line.slice(prefix.length)));
+    }
+    return el('div', {}, line ? discordInline(line) : ' ');
+  });
+  const block = (c) => {
+    if (c.type === 10) return el('div', {}, lines(c.content));
+    if (c.type === 14) return el('hr', {});
+    if (c.type === 12) return el('img', { class: 'd-image', src: c.items[0].media.url, alt: '' });
+    const box = el('div', { class: 'd-embed' }, c.components.map(block));
+    if (c.accent_color !== undefined) box.style.borderLeft = '4px solid #' + c.accent_color.toString(16).padStart(6, '0');
+    return box;
+  };
+  return [
+    el('div', { class: 'd-who' }, el('img', { src: message.avatar_url || 'icon.svg', alt: '' }), el('strong', {}, message.username), el('span', { class: 'd-app' }, 'APP')),
+    ...message.components.map(block),
+  ];
+}
+
+const STYLE_COLORS = { down: '#e5484d', up: '#2fbf5b' };
+const STYLE_LINES = [['hideReason', t('Raison')], ['hideType', t('Type')], ['hideAddress', t('Adresse')], ['hideDuration', t('Durée de la panne')], ['hideFooter', t('Pied de message')]];
+
+function stylePane(status, saved) {
+  const title = input('title', saved.title, { maxlength: 200, placeholder: '{name}' });
+  const subtitle = input('subtitle', saved.subtitle, { maxlength: 200, placeholder: '{state}' });
+  const extra = el('textarea', { rows: 2, maxlength: 1000 });
+  extra.value = saved.extra || '';
+  const footer = input('footer', saved.footer, { maxlength: 200, placeholder: '{host} · {date}' });
+  const colored = check('colored', t('Barre de couleur'), !!saved.color);
+  const color = el('input', { type: 'color', value: saved.color || STYLE_COLORS[status], 'aria-label': t('Couleur'),
+    oninput: () => { colored.firstChild.checked = true; } });
+  const mention = el('select', {}, [['', t('Personne')], ['here', '@here'], ['everyone', '@everyone'], ['role', t('Un rôle')], ['user', t('Un membre')]]
+    .map(([value, label]) => el('option', { value, selected: value === (saved.mention || '') }, label)));
+  const mentionId = input('mentionId', saved.mentionId, { inputmode: 'numeric', maxlength: 25 });
+  const idField = field(t('Identifiant Discord'), mentionId, t('Dans Discord : active le mode développeur, puis clic droit et « Copier l’identifiant ».'));
+  const image = input('image', saved.image, { type: 'url', maxlength: 500, placeholder: 'https://…' });
+  const lines = STYLE_LINES.filter(([key]) => status === 'up' || key !== 'hideDuration')
+    .map(([key, label]) => [key, check(key, label, !saved[key])]);
+  const sync = () => { idField.hidden = mention.value !== 'role' && mention.value !== 'user'; };
+  mention.addEventListener('change', sync);
+  sync();
+  const node = el('div', {},
+    field(t('Titre'), title), field(t('Sous-titre'), subtitle), field(t('Texte en plus'), extra),
+    choices(lines.map(([, box]) => box)), field(t('Pied de message'), footer),
+    el('div', { class: 'color-row' }, colored, color),
+    field(t('Qui mentionner'), mention), idField, field(t('Image (adresse https)'), image));
+  return {
+    node,
+    read: () => ({
+      title: title.value, subtitle: subtitle.value, extra: extra.value, footer: footer.value, image: image.value,
+      color: colored.firstChild.checked ? color.value : '', mention: mention.value, mentionId: mentionId.value,
+      ...Object.fromEntries(lines.map(([key, box]) => [key, !box.firstChild.checked])),
+    }),
+    reset: () => {
+      for (const control of [title, subtitle, extra, footer, image, mention, mentionId]) control.value = '';
+      colored.firstChild.checked = false;
+      color.value = STYLE_COLORS[status];
+      for (const [, box] of lines) box.firstChild.checked = true;
+      sync();
+    },
+  };
+}
+
+function styleForm(channel, rerender) {
+  const saved = channel.style || {};
+  const panes = { down: stylePane('down', saved.down || {}), up: stylePane('up', saved.up || {}) };
+  const sender = input('sender', saved.sender, { maxlength: 80, placeholder: t('Statut {0}', '{host}') });
+  const avatar = input('avatar', saved.avatar, { type: 'url', maxlength: 500, placeholder: 'https://…' });
+  const preview = el('div', { class: 'd-preview', 'aria-live': 'polite' });
+  const message = el('p', { role: 'status', class: 'muted message' });
+  let current = 'down', timer = null, serial = 0;
+  const read = () => ({ sender: sender.value, avatar: avatar.value, down: panes.down.read(), up: panes.up.read() });
+  const show = async () => {
+    const mine = ++serial;
+    try {
+      const drawn = await api('POST', 'api/preview', { status: current, style: read() });
+      if (mine === serial) preview.replaceChildren(...discordPreview(drawn));
+    } catch (err) {
+      if (mine === serial) preview.replaceChildren(el('p', { class: 'error' }, err.message));
+    }
+  };
+  const later = () => {
+    clearTimeout(timer);
+    timer = setTimeout(show, 300);
+  };
+  const tabs = segmented([['down', t('Panne')], ['up', t('Retour en ligne')]], current, (value) => {
+    current = value;
+    panes.down.node.hidden = value !== 'down';
+    panes.up.node.hidden = value !== 'up';
+    show();
+  });
+  tabs.setAttribute('aria-label', t('Message'));
+  panes.up.node.hidden = true;
+  const test = button(t('Envoyer un essai'), async () => {
+    test.disabled = true;
+    message.textContent = '…';
+    try {
+      await api('POST', `api/channels/${channel.id}/test`, { status: current, style: read() });
+      message.textContent = t('Message de test envoyé.');
+    } catch (err) {
+      message.textContent = err.message;
+    }
+    test.disabled = false;
+  });
+  const fields = el('div', { oninput: later, onchange: later },
+    tabs, preview, panes.down.node, panes.up.node,
+    el('h4', {}, t('Pour les deux messages')),
+    field(t('Nom affiché'), sender), field(t('Photo (adresse https)'), avatar),
+    el('p', { class: 'muted' }, t('Variables : {0}', '{name} {state} {reason} {type} {address} {duration} {host} {date}')),
+    el('div', { class: 'toolbar' }, test, button(t('Revenir au message par défaut'), () => {
+      panes[current].reset();
+      show();
+    })),
+    message);
+  form(t('Message de « {0} »', channel.name), [fields], t('Enregistrer'), async () => {
+    await api('PUT', 'api/channels/' + channel.id, { style: read() });
+    await rerender();
+  });
+  show();
+}
+
+function alertsPanel(settings, rerender) {
+  const panel = settingsPanel(t('Alertes'));
+  panel.add(
+    toggle(t('Envoyer les alertes'), settings.alertsEnabled, (on) => panel.run(() => save({ alertsEnabled: on }))),
+    ...settings.channels.map((c) => item(c.name, [CHANNELS[c.type]?.label || c.type, c.hint].filter(Boolean).join(' · '),
+      toggle(t('Actif'), c.enabled, (on) => panel.run(() => api('PUT', 'api/channels/' + c.id, { enabled: on }))),
+      toggle(t('Par défaut'), c.default, (on) => panel.run(async () => { await api('PUT', 'api/channels/' + c.id, { default: on }); await rerender(); })),
+      c.type === 'discord' ? button(t('Personnaliser'), () => styleForm(c, rerender)) : null,
+      button(t('Tester'), () => panel.run(() => api('POST', `api/channels/${c.id}/test`, {}), t('Message de test envoyé.'))),
+      button(t('Supprimer'), () => confirmDelete(t('« {0} »', c.name), async () => { await api('DELETE', 'api/channels/' + c.id); await rerender(); },
+        t('Vigie n’enverra plus rien par ce moyen.')), 'danger'))),
+    settings.channels.length ? null : el('p', { class: 'muted' }, t('Aucun moyen d’alerte : ajoute Discord, Telegram, un e-mail, ntfy ou un webhook.')),
+    el('div', { class: 'toolbar' }, button(t('Ajouter un moyen d’alerte'), () => channelForm(rerender), 'primary')),
+    el('h4', {}, t('Quand me prévenir')),
+    ...RULES.map((r) => ruleRow(panel, settings.rules, r)),
+    el('p', { class: 'muted' }, t('Les sondes se règlent une par une, avec « Envoyer des alertes ».')));
+  return panel.node;
+}
+
+function agentDialog(name, token, address) {
+  openDialog(t('Agent de « {0} »', name),
+    el('p', {}, t('Sur la machine à surveiller, copie le dossier de Vigie puis lance :')),
+    el('pre', {}, 'sh install.sh'),
+    el('p', {}, t('Choisis « Un agent », puis « {0} ». Il te demandera :', address ? t('Vigie vient les chercher') : t('Cette machine les envoie à Vigie'))),
+    el('p', {}, address ? t('L’adresse de cette machine sur ton VPN') : t('L’adresse de Vigie')),
+    el('pre', {}, address ? new URL(address).hostname : location.origin),
+    el('p', {}, t('Le jeton')),
+    el('pre', {}, token),
+    el('p', { class: 'muted' }, address
+      ? t('Le jeton ne sera plus affiché. Donne l’adresse de ton VPN, jamais une adresse publique.')
+      : t('Le jeton ne sera plus affiché. Change l’adresse si cette machine joint Vigie autrement, par un VPN par exemple.')));
+}
+
+function systemForm(rerender) {
+  const name = input('name', '', { required: true, maxlength: 40 });
+  const address = input('address', '', { type: 'url', placeholder: 'http://100.x.y.z:8096' });
+  const where = field(t('Adresse de l’agent'), address, t('Son adresse sur ton VPN ou ton réseau.'));
+  const mode = el('select', { name: 'mode', onchange: () => sync() },
+    el('option', { value: 'push' }, t('La machine les envoie à Vigie')),
+    el('option', { value: 'pull' }, t('Vigie va les chercher (la machine ne peut pas joindre Vigie)')));
+  const sync = () => {
+    where.hidden = mode.value !== 'pull';
+    address.required = mode.value === 'pull';
+  };
+  sync();
+  let created = null;
+  form(t('Ajouter un système'), [field(t('Nom de la machine'), name), field(t('Comment arrivent ses mesures ?'), mode), where], t('Ajouter'), async () => {
+    const target = mode.value === 'pull' ? address.value : '';
+    const { token } = await api('POST', 'api/systems', { name: name.value, address: target });
+    created = { name: name.value, token, address: target };
+  });
+  dialog.addEventListener('close', async () => {
+    if (!created) return;
+    await refresh(true);
+    await rerender();
+    agentDialog(created.name, created.token, created.address);
+  }, { once: true });
+}
+
+function systemsPanel(rerender) {
+  const panel = settingsPanel(t('Systèmes'));
+  const rename = (s) => {
+    const value = input('name', s.name, { required: true, maxlength: 40 });
+    form(t('Renommer le système'), [field(t('Nom'), value)], t('Enregistrer'), async () => {
+      await api('PUT', 'api/systems/' + s.id, { name: value.value });
+      await rerender();
+    });
+  };
+  panel.add(
+    ...state.systems.filter((s) => s.id !== 0).map((s) => item(s.name,
+      [s.online ? t('En ligne') : s.lastSeen ? t('Hors ligne') : t('En attente de son agent'), s.pull ? t('interrogé par Vigie') : t('envoie ses mesures')].join(' · '),
+      toggle(t('Conteneurs'), s.follow, (on) => panel.run(async () => { await api('PUT', 'api/systems/' + s.id, { docker: on }); await rerender(); })),
+      button(t('Renommer'), () => rename(s)),
+      button(t('Supprimer'), () => confirmDelete(t('le système « {0} »', s.name), async () => { await api('DELETE', 'api/systems/' + s.id); await refresh(true); await rerender(); }), 'danger'))),
+    el('p', { class: 'muted' }, t('Ajoute d’autres machines à l’accueil : un petit agent donne leurs mesures à Vigie. L’installation de l’agent propose aussi de suivre leurs conteneurs.')),
+    el('div', { class: 'toolbar' }, button(t('Ajouter un système'), () => systemForm(rerender), 'primary')));
+  return panel.node;
+}
+
+function panelForm(current, rerender) {
+  const name = input('name', current ? current.name : '', { maxlength: 40, placeholder: 'Pterodactyl' });
+  const address = input('url', current ? current.url : '', { type: 'url', required: true, placeholder: 'https://panel.exemple.com' });
+  const key = input('key', '', {
+    type: 'password', autocomplete: 'new-password', required: !current,
+    placeholder: current ? t('Laisser vide pour garder la clé actuelle') : 'ptlc_…',
+  });
+  form(current ? t('Modifier le panel') : t('Ajouter un panel'), [
+    el('p', { class: 'muted' }, t('Crée une clé dans ton panel : Account → API Credentials. Elle n’est jamais réaffichée.')),
+    el('p', { class: 'muted' }, t('Une clé client a les mêmes droits que ton compte (console, fichiers, arrêt). Vigie ne fait que lire ; restreins la clé à l’adresse de cette machine avec « Allowed IPs ».')),
+    field(t('Nom'), name), field(t('Adresse du panel'), address), field(t('Clé API client'), key),
+  ], current ? t('Enregistrer') : t('Connecter'), async () => {
+    const values = { name: name.value, url: address.value, key: key.value };
+    await api(current ? 'PUT' : 'POST', current ? 'api/panels/' + current.id : 'api/panels', values);
+    await rerender();
+  });
+}
+
+function pterodactylPanel({ home, panels }, rerender) {
+  const panel = settingsPanel('Pterodactyl');
+  const change = (p, values) => panel.run(async () => {
+    await api('PUT', 'api/panels/' + p.id, values);
+    await rerender();
+  });
+  panel.add(
+    el('p', { class: 'muted' }, t('Affiche tes serveurs de jeu sur l’accueil et prévient quand l’un d’eux s’arrête.')),
+    ...panels.map((p) => item(p.name, [p.url, p.error || t('Serveurs trouvés : {0}', p.servers.length)].join(' · '),
+      toggle(t('Tous les serveurs (admin)'), p.all, (on) => change(p, { all: on })),
+      button(t('Modifier'), () => panelForm(p, rerender)),
+      button(t('Supprimer'), () => confirmDelete(t('le panel « {0} »', p.name), async () => {
+        await api('DELETE', 'api/panels/' + p.id);
+        await rerender();
+      }, t('La clé est effacée de Vigie. Rien ne change dans ton panel.')), 'danger'))),
+    panels.length ? choices(toggle(t('Afficher sur l’accueil'), home, (on) => panel.run(() => save({ gamesHome: on })))) : null,
+    el('div', { class: 'toolbar' }, button(t('Ajouter un panel'), () => panelForm(null, rerender), 'primary')));
+  return panel.node;
+}
+
+function accountPanel(settings) {
+  const panel = settingsPanel(t('Compte'));
+  const secret = (name, autocomplete) => input(name, '', { type: 'password', autocomplete, required: true, minlength: autocomplete === 'new-password' ? 8 : null, maxlength: 72 });
+  const current = secret('current', 'current-password'), next = secret('password', 'new-password'), again = secret('again', 'new-password');
+  panel.add(
+    el('p', {}, t('Connecté en tant que '), el('strong', {}, state.user), '.'),
+    choices([toggle(t('Demander une connexion pour voir'), settings.private, (on) => panel.run(() => save({ private: on })))]),
+    el('form', {
+      onsubmit: (e) => {
+        e.preventDefault();
+        if (next.value !== again.value) {
+          panel.message.textContent = t('Les deux nouveaux mots de passe sont différents.');
+          return;
+        }
+        panel.run(async () => {
+          await api('POST', 'api/password', { current: current.value, password: next.value });
+          e.target.reset();
+        }, t('Mot de passe changé. Les autres appareils sont déconnectés.'));
+      },
+    }, field(t('Mot de passe actuel'), current),
+      el('div', { class: 'row' }, field(t('Nouveau mot de passe'), next), field(t('Encore une fois'), again)),
+      el('div', { class: 'toolbar' }, el('button', { type: 'submit', class: 'btn primary' }, t('Changer le mot de passe')), button(t('Se déconnecter'), logout))),
+    el('p', { class: 'muted' }, t('Mot de passe oublié ? Depuis le serveur : docker exec -it vigie /vigie passwd')));
+  return panel.node;
+}
+
+function settingsView() {
+  let shown = null;
+  const box = el('div', {});
+  main.replaceChildren(el('h1', {}, t('Réglages')), box);
+
+  async function render() {
+    if (!state.user) {
+      const label = state.hasUser ? t('Se connecter') : t('Créer le compte');
+      box.replaceChildren(el('section', { class: 'panel' }, el('p', {}, t('Connecte-toi pour changer les réglages.')),
+        el('button', { type: 'button', class: 'btn primary', onclick: loginDialog }, label)));
+      return;
+    }
+    const settings = await api('GET', 'api/settings');
+    const top = window.scrollY;
+    box.replaceChildren(
+      appearancePanel(settings.ui, render),
+      homePanel(settings.ui),
+      systemsPanel(render),
+      alertsPanel(settings, render),
+      routesPanel(settings, render),
+      containersPanel(settings),
+      pterodactylPanel(settings.pterodactyl, render),
+      accountPanel(settings));
+    window.scrollTo(0, top);
+  }
+
+  return {
+    update() {
+      if (shown !== state.user) {
+        shown = state.user;
+        render().catch((err) => box.replaceChildren(el('p', { class: 'error' }, err.message)));
+      }
+    },
+  };
+}
+
+const ROUTES = { '#/': homeView, '#/surveillance': monitorsView, '#/systeme': systemView, '#/journal': journalView, '#/reglages': settingsView };
+
+function lockScreen() {
+  return el('section', { class: 'panel lock' }, el('h1', {}, state.ui.title),
+    el('p', {}, t('Connecte-toi pour voir ce tableau de bord.')),
+    state.hasUser ? button(t('Se connecter'), loginDialog, 'primary') : button(t('Créer le compte'), setupDialog, 'primary'));
+}
+
+function route() {
+  if (!state || state.locked) return;
+  const hash = ROUTES[location.hash] ? location.hash : '#/';
+  view?.close?.();
+  hideTooltip();
+  for (const a of $('#nav').children) a.classList.toggle('active', a.getAttribute('href') === hash);
+  view = ROUTES[hash]();
+  view.update();
+}
+
+async function refresh(force) {
+  if (!force && document.hidden) return;
+  try {
+    const next = await api('GET', 'api/state');
+    const previous = state;
+    state = next;
+    $('#offline').hidden = true;
+    $('#account').textContent = state.user || (state.hasUser ? t('Se connecter') : t('Créer le compte'));
+    applyUI();
+    $('#nav').hidden = $('#mode').hidden = !!state.locked;
+    if (state.locked) {
+      if (previous && previous.locked) return;
+      view?.close?.();
+      view = null;
+      hideTooltip();
+      main.replaceChildren(lockScreen());
+      if (!previous && !state.hasUser) setupDialog();
+    } else if (!previous || previous.locked) {
+      route();
+      if (!previous && !state.hasUser) setupDialog();
+    } else view?.update();
+  } catch {
+    $('#offline').hidden = false;
+  }
+}
+
+function showMode() {
+  $('#mode').textContent = useLan ? t('Réseau local') : 'Tailscale';
+}
+$('#mode').addEventListener('click', () => {
+  useLan = !useLan;
+  sessionStorage.setItem('adresses', useLan ? 'lan' : 'ts');
+  showMode();
+  view?.update();
+});
+showMode();
+document.documentElement.lang = LANG;
+for (const node of document.querySelectorAll('[data-t]')) node.textContent = t(node.textContent);
+$('#mode').title = t($('#mode').title);
+$('#lang').textContent = LANG === 'en' ? 'FR' : 'EN';
+$('#lang').title = LANG === 'en' ? 'Afficher en français' : 'Show in English';
+$('#lang').addEventListener('click', () => setLanguage(LANG === 'en' ? 'fr' : 'en'));
+window.addEventListener('hashchange', route);
+document.addEventListener('visibilitychange', () => refresh(false));
+setInterval(() => refresh(false), 10000);
+refresh(true);

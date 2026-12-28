@@ -1,0 +1,24 @@
+name: vigie-agent
+services:
+  agent:
+    build: .
+    image: ${VIGIE_IMAGE:-vigie:latest}
+    container_name: vigie-agent
+    command: ["agent"]
+    environment:
+      VIGIE_LANG: ${VIGIE_LANG:-en}
+      VIGIE_LISTEN: ":8096"
+      VIGIE_TOKEN: ${VIGIE_TOKEN:?jeton donné par Vigie}
+    ports:
+      - "${VIGIE_BIND:?adresse de cette machine sur le VPN}:8096:8096"
+    volumes:
+      - /sys/class/net:/host/sys/class/net:ro
+      - /sys/devices:/host/sys/devices:ro
+      - /etc/os-release:/host/os-release:ro
+    healthcheck:
+      disable: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    restart: unless-stopped

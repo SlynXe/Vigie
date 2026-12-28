@@ -1,0 +1,14 @@
+.git
+.env
+data
+import
+*.db
+*.exe
+README*.md
+compose*.yaml
+secret.key
+tls.key
+Dockerfile
+.github
+.gitattributes
+install.sh
