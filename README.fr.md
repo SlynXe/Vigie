@@ -16,7 +16,7 @@ Un tableau de bord et une surveillance pour un serveur personnel, dans un seul p
 
 Il faut une machine **Linux** (PC, serveur ou Raspberry Pi, processeur x86-64 ou ARM) avec [Docker](https://docs.docker.com/engine/install/) et Docker Compose.
 
-    git clone <adresse-de-ce-dépôt> vigie
+    git clone https://github.com/SlynXe/Vigie.git vigie
     cd vigie
     sh install.sh
 
@@ -35,7 +35,7 @@ Ajoute d'abord `VIGIE_LANG=fr` dans un fichier `.env` pour l'avoir en français.
 
 Si le dépôt publie des versions, ajoute dans un fichier `.env` l'image à utiliser, puis relance `sh install.sh` :
 
-    VIGIE_IMAGE=ghcr.io/<compte>/<dépôt>:latest
+    VIGIE_IMAGE=ghcr.io/slynxe/vigie:latest
 
 ### Sans Docker
 

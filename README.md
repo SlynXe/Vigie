@@ -16,7 +16,7 @@ A dashboard and monitoring tool for a personal server, in a single small program
 
 You need a **Linux** machine (PC, server or Raspberry Pi, x86-64 or ARM processor) with [Docker](https://docs.docker.com/engine/install/) and Docker Compose.
 
-    git clone <address-of-this-repository> vigie
+    git clone https://github.com/SlynXe/Vigie.git vigie
     cd vigie
     sh install.sh
 
@@ -35,7 +35,7 @@ Put `VIGIE_LANG=fr` in a `.env` file first to get it in French.
 
 If the repository publishes releases, put the image to use in a `.env` file, then run `sh install.sh` again:
 
-    VIGIE_IMAGE=ghcr.io/<account>/<repository>:latest
+    VIGIE_IMAGE=ghcr.io/slynxe/vigie:latest
 
 ### Without Docker
 
