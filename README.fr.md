@@ -79,6 +79,12 @@ Tes données restent dans le volume `vigie-data`.
 
 Mot de passe oublié ? `docker exec -it vigie /vigie passwd`
 
+### Depuis le site
+
+Quand une nouvelle version est publiée, Vigie affiche un bandeau à la personne connectée et envoie une seule alerte. **Réglages → Mises à jour** coupe la recherche (elle interroge GitHub deux fois par jour), et l'alerte a son propre bouton avec les autres règles.
+
+Pour mettre à jour d'un clic, réponds oui à « Activer le bouton de mise à jour » dans `install.sh` (ce dossier doit venir de `git clone`). Un service à part, `vigie-updater`, reçoit alors le socket Docker et le droit d'écrire dans ce dossier, et ne fait qu'une chose : récupérer la version publiée, la reconstruire (ou télécharger l'image, qui doit être étiquetée `latest`) et relancer Vigie. Les agents des autres machines se mettent à jour séparément.
+
 ## Réglages
 
 Une fois connecté, tout se règle dans l'interface :

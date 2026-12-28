@@ -203,7 +203,11 @@ var english = map[string]string{
 	"Discord refuse un nom contenant « discord » ou « clyde »": "Discord rejects a name containing “discord” or “clyde”",
 	"la personnalisation n'existe que pour Discord":            "customisation is only available for Discord", "état inconnu": "unknown state",
 	"Mon service": "My service",
-	usage:         usageEnglish,
+	"Mise à jour": "Update", "Mise à jour disponible": "Update available", "Version %s disponible (installée : %s)": "Version %s is available (installed: %s)",
+	"GitHub ne répond pas : %s": "GitHub does not answer: %s", "GitHub a répondu %d": "GitHub answered %d", "réponse de GitHub illisible": "unreadable answer from GitHub",
+	"recherche de mise à jour : %v": "update check: %v", "aucune mise à jour à installer": "no update to install",
+	"le service de mise à jour n'est pas actif": "the update service is not running", "une mise à jour est déjà en cours": "an update is already running",
+	usage: usageEnglish,
 }
 
 const usageEnglish = `Usage:
@@ -213,6 +217,7 @@ const usageEnglish = `Usage:
   vigie systeme liste                  list the other systems
   vigie systeme ajouter -nom N [-adresse http://IP:8096]   create a system and print its token
   vigie systeme supprimer -nom N
+  vigie version                        print the version
   vigie passwd                         create the account or change the password
   vigie alertes on|off|test            enable, disable or test alerts
   vigie sonde liste                    list monitors

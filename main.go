@@ -27,6 +27,7 @@ const usage = `Utilisation :
   vigie systeme liste                  liste les autres systèmes
   vigie systeme ajouter -nom N [-adresse http://IP:8096]   crée un système et écrit son jeton
   vigie systeme supprimer -nom N
+  vigie version                        affiche la version
   vigie passwd                         crée le compte ou change le mot de passe
   vigie alertes on|off|test            active, coupe ou essaie les alertes Discord
   vigie sonde liste                    liste les sondes
@@ -69,6 +70,9 @@ func run(cmd string, args []string) error {
 			debug.SetGCPercent(50)
 		}
 		return runAgent()
+	case "version":
+		fmt.Println(version)
+		return nil
 	case "healthcheck":
 		return healthcheck(addr)
 	case "help", "-h", "--help":
@@ -157,6 +161,7 @@ func serve(st *Store, addr, dir string) error {
 	go engine.Run(ctx)
 	go app.PollAgents(ctx)
 	go app.PollGames(ctx)
+	go app.PollUpdates(ctx)
 	go app.WatchAlarms(ctx)
 	go metrics.Run(ctx, st)
 	go new(Usage).Record(ctx, st)

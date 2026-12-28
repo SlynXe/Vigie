@@ -77,6 +77,12 @@ The script asks its questions every time: press Enter to keep the previous answe
 
 Forgot your password? `docker exec -it vigie /vigie passwd`
 
+### From the web page
+
+When a new release is published, Vigie shows a banner to the signed-in user and sends one alert. **Settings → Updates** turns the check off (it asks GitHub twice a day), and the alert has its own switch with the other alert rules.
+
+To update with one click, answer yes to “Enable the update button” in `install.sh` (this folder must come from `git clone`). A separate `vigie-updater` service then gets the Docker socket and write access to this folder, and does one thing: fetch the published version, rebuild it (or pull the image, which must be tagged `latest`) and restart Vigie. Agents on other machines are updated separately.
+
 ## Settings
 
 Once signed in, everything is set in the interface: cards, their categories and monitors; title, machine name, background and language; what shows on the home page; other systems to monitor; alert channels; shown or hidden containers; your password. The **FR / EN** button at the top changes the language on your own screen.

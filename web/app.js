@@ -616,11 +616,11 @@ function monitorForm(m = null) {
 const EVENTS = {
   battery: [t('Coupure de courant'), t('Courant revenu')], disk: [t('Disque plein'), t('Disque normal')],
   temp: [t('Surchauffe'), t('Température normale')], offline: [t('Injoignable'), t('De retour')], cert: [t('Certificat'), t('Renouvelé')],
-  game: [t('Arrêté'), t('Relancé')],
+  game: [t('Arrêté'), t('Relancé')], update: [t('Mise à jour'), t('Mise à jour')],
 };
 
 function eventRow(e, withName) {
-  const up = e.status === 'up';
+  const up = e.status === 'up' || e.status === 'info';
   const words = EVENTS[e.type] || [t('Hors ligne'), t('De retour')];
   const notify = { sent: t('Envoyée'), pending: t('En attente'), skipped: t('Non envoyée'), failed: t('Échec d’envoi') }[e.notify];
   return el('tr', {}, el('td', {}, dateTime(e.ts)), withName ? el('td', {}, e.name) : null,
@@ -1056,6 +1056,7 @@ const RULES = [
   { key: 'temp', title: t('Température élevée'), detail: t('Au-delà du seuil pendant 2 minutes'), number: 'tempC', unit: '°C', min: 40, max: 110 },
   { key: 'offline', title: t('Machine injoignable'), detail: t('Un agent ne donne plus de nouvelles'), number: 'offlineMin', unit: 'min', min: 1, max: 60 },
   { key: 'game', title: t('Serveur de jeu arrêté'), detail: t('Un serveur Pterodactyl qui tournait reste arrêté une minute') },
+  { key: 'update', title: t('Mise à jour disponible'), detail: t('Une nouvelle version de Vigie est publiée') },
   { key: 'cert', title: t('Certificat HTTPS bientôt expiré'), detail: t('Pour les sondes HTTPS'), number: 'certDays', unit: t('jours avant'), min: 1, max: 60 },
 ];
 
@@ -1355,6 +1356,61 @@ function pterodactylPanel({ home, panels }, rerender) {
   return panel.node;
 }
 
+async function installUpdate() {
+  await api('POST', 'api/update', {});
+  await refresh(true);
+}
+
+function updatesPanel(update, rerender) {
+  const panel = settingsPanel(t('Mises à jour'));
+  const checked = update.checked ? t('Dernière recherche : {0}', dateTime(update.checked)) : t('Aucune recherche pour le moment.');
+  panel.add(
+    el('p', {}, t('Version installée : {0}', update.current)),
+    el('p', { class: 'muted' }, update.latest ? t('Dernière version publiée : {0}', update.latest) + ' · ' + checked : checked),
+    choices([toggle(t('Chercher les mises à jour'), update.check, (on) => panel.run(async () => { await save({ updateCheck: on }); await rerender(); }))]),
+    el('div', { class: 'toolbar' },
+      button(t('Vérifier maintenant'), () => panel.run(async () => { await api('POST', 'api/update/check', {}); await rerender(); })),
+      update.available && update.updater && update.state !== 'running'
+        ? button(t('Mettre à jour vers {0}', update.latest), () => panel.run(async () => { await installUpdate(); await rerender(); }, t('Mise à jour lancée.')), 'primary')
+        : null),
+    update.available && !update.updater ? el('p', {}, t('Pour mettre à jour, dans le dossier de Vigie sur ton serveur :')) : null,
+    update.available && !update.updater ? el('pre', {}, 'git pull\nsh install.sh') : null,
+    update.updater ? null : el('p', { class: 'muted' }, t('Pour mettre à jour d’un clic depuis ici, relance sh install.sh et active le bouton de mise à jour.')),
+    update.state === 'failed' ? el('p', { class: 'error' }, t('La dernière mise à jour a échoué.')) : null,
+    update.log ? el('details', {}, el('summary', {}, t('Voir le détail')), el('pre', {}, update.log)) : null,
+    el('p', { class: 'muted' }, t('La recherche interroge GitHub deux fois par jour. Les agents des autres machines se mettent à jour séparément.')));
+  return panel.node;
+}
+
+let runningVersion = null;
+
+function showUpdate(update) {
+  const box = $('#update');
+  if (update) {
+    if (runningVersion && runningVersion !== update.current) location.reload();
+    runningVersion = update.current;
+  }
+  box.hidden = !update || (!update.available && update.state !== 'running');
+  if (box.hidden) return;
+  if (update.state === 'running') {
+    box.replaceChildren(el('span', {}, t('Mise à jour en cours, Vigie va redémarrer…')));
+    return;
+  }
+  box.replaceChildren(
+    el('span', {}, update.state === 'failed' ? t('La mise à jour vers {0} a échoué.', update.latest) : t('Vigie {0} est disponible.', update.latest)),
+    el('a', { href: update.page + '/tag/v' + update.latest, target: '_blank', rel: 'noopener' }, t('Voir les nouveautés')),
+    update.updater
+      ? button(t('Mettre à jour'), async (e) => {
+        e.target.disabled = true;
+        try {
+          await installUpdate();
+        } catch (err) {
+          e.target.textContent = err.message;
+        }
+      }, 'primary')
+      : el('a', { href: '#/reglages' }, t('Comment faire')));
+}
+
 function accountPanel(settings) {
   const panel = settingsPanel(t('Compte'));
   const secret = (name, autocomplete) => input(name, '', { type: 'password', autocomplete, required: true, minlength: autocomplete === 'new-password' ? 8 : null, maxlength: 72 });
@@ -1403,6 +1459,7 @@ function settingsView() {
       routesPanel(settings, render),
       containersPanel(settings),
       pterodactylPanel(settings.pterodactyl, render),
+      updatesPanel(settings.update, render),
       accountPanel(settings));
     window.scrollTo(0, top);
   }
@@ -1444,6 +1501,7 @@ async function refresh(force) {
     $('#offline').hidden = true;
     $('#account').textContent = state.user || (state.hasUser ? t('Se connecter') : t('Créer le compte'));
     applyUI();
+    showUpdate(state.update);
     $('#nav').hidden = $('#mode').hidden = !!state.locked;
     if (state.locked) {
       if (previous && previous.locked) return;

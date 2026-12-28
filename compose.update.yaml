@@ -1,0 +1,29 @@
+services:
+  vigie:
+    environment:
+      VIGIE_UPDATE_DIR: /update
+    volumes:
+      - vigie-update:/update
+  updater:
+    image: docker:cli
+    container_name: vigie-updater
+    entrypoint: ["sh", "${VIGIE_DIR:?dossier de Vigie, écrit par install.sh}/updater.sh"]
+    working_dir: ${VIGIE_DIR}
+    user: "${VIGIE_OWNER:?propriétaire du dossier, écrit par install.sh}"
+    group_add: ["${DOCKER_GID:?numéro du groupe docker de ta machine}"]
+    environment:
+      HOME: /tmp
+      VIGIE_DIR: ${VIGIE_DIR}
+      VIGIE_UPDATE_DIR: /update
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${VIGIE_DIR}:${VIGIE_DIR}
+      - vigie-update:/update
+    depends_on: [vigie]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  vigie-update:
+    name: vigie-update

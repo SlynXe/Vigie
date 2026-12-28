@@ -34,7 +34,7 @@ type Alert struct {
 }
 
 var typeNames = map[string]string{"http": "HTTP", "tcp": "Port TCP", "ping": "Ping", "docker": "Conteneur Docker",
-	"game": "Serveur de jeu", "battery": "Machine", "disk": "Machine", "temp": "Machine", "offline": "Machine", "cert": "Certificat HTTPS"}
+	"game": "Serveur de jeu", "update": "Mise à jour", "battery": "Machine", "disk": "Machine", "temp": "Machine", "offline": "Machine", "cert": "Certificat HTTPS"}
 
 func humanDuration(sec int64) string {
 	switch {
@@ -64,6 +64,7 @@ var subtitles = map[string][2]string{
 	"offline": {"Machine injoignable", "De retour en ligne"},
 	"cert":    {"Certificat bientôt expiré", "Certificat renouvelé"},
 	"game":    {"Serveur de jeu arrêté", "Serveur de jeu relancé"},
+	"update":  {"Mise à jour disponible", "Mise à jour disponible"},
 }
 
 func eventAlert(host string, e Event) Alert {

@@ -159,6 +159,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/channels/{id}", s.private(s.deleteChannel))
 	mux.HandleFunc("POST /api/channels/{id}/test", s.private(s.testChannel))
 	mux.HandleFunc("POST /api/preview", s.private(s.previewMessage))
+	mux.HandleFunc("POST /api/update", s.private(s.startUpdate))
+	mux.HandleFunc("POST /api/update/check", s.private(s.lookForUpdate))
 	mux.HandleFunc("POST /api/settings/background", s.private(s.putBackground))
 	mux.HandleFunc("DELETE /api/settings/background", s.private(s.deleteBackground))
 
@@ -246,8 +248,13 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "lecture impossible")
 		return
 	}
+	var update any
+	if user != "" {
+		update = s.updateView()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user": user, "hasUser": user != "" || s.st.HasUser(), "now": now.Unix(), "ui": ui, "docker": dockerAvailable(),
+		"update": update,
+		"user":   user, "hasUser": user != "" || s.st.HasUser(), "now": now.Unix(), "ui": ui, "docker": dockerAvailable(),
 		"systems": systems, "monitors": views, "cards": cards, "categories": categoriesOf(s.st.list("categories"), cards),
 		"certDays": certDays, "games": s.gamesView(requestLanguage(w), user),
 	})
@@ -298,6 +305,7 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.st.SessionUser(r) == "" {
+		events = slices.DeleteFunc(events, func(e Event) bool { return e.Type == "update" })
 		for i := range events {
 			events[i].Target = anonymousTarget(events[i].Target)
 		}

@@ -1910,6 +1910,93 @@ func TestMessageStyle(t *testing.T) {
 	}
 }
 
+func TestUpdates(t *testing.T) {
+	for _, c := range []struct {
+		candidate, current string
+		want               bool
+	}{{"1.1.0", "1.0.9", true}, {"v2.0.0", "1.9.9", true}, {"1.10.0", "1.9.0", true}, {"1.1.0", "1.1.0", false}, {"1.0.0", "1.1.0", false}, {"1.2", "1.0.0", false}, {"", "1.0.0", false}} {
+		if got := newer(c.candidate, c.current); got != c.want {
+			t.Error(c.candidate, c.current, got)
+		}
+	}
+	if _, ok := parseVersion(version); !ok {
+		t.Fatal("VERSION illisible : ", version)
+	}
+	answer := `{"tag_name":"v999.0.0"}`
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, answer) }))
+	defer github.Close()
+	old := releaseAPI
+	releaseAPI = github.URL
+	defer func() { releaseAPI = old }()
+	st := newStore(t)
+	if _, err := st.AddChannel("Web", "webhook", map[string]string{"url": "http://127.0.0.1:9/x"}); err != nil {
+		t.Fatal(err)
+	}
+	n := NewNotifier(st)
+	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
+	for range 2 {
+		if err := app.checkUpdate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := st.Events(0, 10)
+	if err != nil || len(events) != 1 || events[0].Type != "update" || events[0].Status != "info" || !strings.Contains(events[0].Message, "999.0.0") {
+		t.Fatal("une seule annonce attendue :", err, events)
+	}
+	if a := eventAlert("h", events[0]); a.Subtitle != "Mise à jour disponible" {
+		t.Error(a.Subtitle)
+	}
+
+	box := t.TempDir()
+	t.Setenv("VIGIE_UPDATE_DIR", box)
+	if v := app.updateView(); !v.Available || v.Updater || v.State != "" {
+		t.Fatalf("%+v", v)
+	}
+	if err := app.requestUpdate(); err == nil {
+		t.Error("mise à jour demandée sans service")
+	}
+	if err := os.WriteFile(filepath.Join(box, "alive"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.requestUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(box, "request")); err != nil || string(data) != "999.0.0\n" {
+		t.Fatal(err, string(data))
+	}
+	if v := app.updateView(); v.State != "running" || app.requestUpdate() == nil {
+		t.Errorf("%+v", v)
+	}
+	os.Remove(filepath.Join(box, "request"))
+	os.WriteFile(filepath.Join(box, "status"), []byte("failed 999.0.0\n"), 0o644)
+	os.WriteFile(filepath.Join(box, "log"), []byte("erreur de compilation"), 0o644)
+	if v := app.updateView(); v.State != "failed" || v.Log != "erreur de compilation" {
+		t.Errorf("%+v", v)
+	}
+
+	w := httptest.NewRecorder()
+	app.Handler().ServeHTTP(w, fromHome("/api/state"))
+	if strings.Contains(w.Body.String(), "999.0.0") {
+		t.Error("version visible sans compte :", w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	app.Handler().ServeHTTP(w, fromHome("/api/events"))
+	if strings.Contains(w.Body.String(), "999.0.0") {
+		t.Error("annonce visible sans compte :", w.Body.String())
+	}
+
+	if err := st.SetSetting("update_check", "0"); err != nil {
+		t.Fatal(err)
+	}
+	if app.updateView().Available {
+		t.Error("mise à jour proposée alors que la recherche est coupée")
+	}
+	answer = `{"tag_name":"; rm -rf /"}`
+	if err := app.checkUpdate(context.Background()); err == nil {
+		t.Error("étiquette invalide acceptée")
+	}
+}
+
 func TestMain(m *testing.M) {
 	setLanguage("fr")
 	os.Exit(m.Run())

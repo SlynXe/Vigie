@@ -27,6 +27,7 @@ type Rules struct {
 	Cert       bool `json:"cert"`
 	CertDays   int  `json:"certDays"`
 	Game       bool `json:"game"`
+	Update     bool `json:"update"`
 }
 
 type limit struct {
@@ -56,13 +57,14 @@ func (s *Store) Rules() Rules {
 		Temp: on("rule_temp"), TempC: number(tempLimit),
 		Offline: on("rule_offline"), OfflineMin: number(offlineLimit),
 		Cert: on("rule_cert"), CertDays: number(certLimit),
-		Game: on("rule_game"),
+		Game:   on("rule_game"),
+		Update: on("rule_update"),
 	}
 }
 
 type rulesPatch struct {
 	Battery, Disk, Temp, Offline, Cert   *bool
-	Game                                 *bool
+	Game, Update                         *bool
 	DiskPct, TempC, OfflineMin, CertDays *int
 }
 
@@ -70,7 +72,7 @@ func (s *Store) SetRules(p rulesPatch) error {
 	for _, f := range []struct {
 		key string
 		v   *bool
-	}{{"rule_battery", p.Battery}, {"rule_disk", p.Disk}, {"rule_temp", p.Temp}, {"rule_offline", p.Offline}, {"rule_cert", p.Cert}, {"rule_game", p.Game}} {
+	}{{"rule_battery", p.Battery}, {"rule_disk", p.Disk}, {"rule_temp", p.Temp}, {"rule_offline", p.Offline}, {"rule_cert", p.Cert}, {"rule_game", p.Game}, {"rule_update", p.Update}} {
 		if f.v != nil {
 			if err := s.setFlag(f.key, *f.v); err != nil {
 				return err

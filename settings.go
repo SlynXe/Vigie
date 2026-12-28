@@ -294,6 +294,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"docker":        dockerAvailable(),
 		"containers":    s.containers(r.Context()),
 		"pterodactyl":   s.gameSettings(requestLanguage(w)),
+		"update":        s.updateView(),
 	})
 }
 
@@ -308,6 +309,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		GamesHome        *bool
 		HiddenGroups     *[]string
 		HiddenContainers *[]string
+		UpdateCheck      *bool
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -320,6 +322,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.AlertsEnabled != nil {
 		apply(func() error { return s.st.setFlag("alerts_enabled", *in.AlertsEnabled) })
+	}
+	if in.UpdateCheck != nil {
+		apply(func() error { return s.st.setFlag("update_check", *in.UpdateCheck) })
 	}
 	if in.Private != nil {
 		apply(func() error { return s.st.setFlag("private", *in.Private) })

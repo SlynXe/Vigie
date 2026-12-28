@@ -192,6 +192,20 @@ VIGIE_KEY=$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
     settings="$settings
 DOCKER_GID=$(docker_group)"
   fi
+  say "$(tr_ "Mettre Vigie à jour depuis le site demande aussi le socket Docker, confié à un petit service qui ne sait qu'installer la dernière version publiée. Ce dossier doit venir de git clone." "Updating Vigie from the web page also needs the Docker socket, given to a small service that can only install the latest published version. This folder must come from git clone.")"
+  if confirm "$(tr_ "Activer le bouton de mise à jour ?" "Enable the update button?")" "$(follows compose.update.yaml)"; then
+    case $files in
+      *compose.docker.yaml*) ;;
+      *)
+        settings="$settings
+DOCKER_GID=$(docker_group)"
+        ;;
+    esac
+    files="$files:compose.update.yaml"
+    settings="$settings
+VIGIE_DIR=$(pwd)
+VIGIE_OWNER=$(stat -c %u:%g .)"
+  fi
   if [ "$files" != compose.yaml ]; then
     settings="$settings
 COMPOSE_FILE=$files"
@@ -294,7 +308,7 @@ fi
 
 kept=""
 if [ -f .env ]; then
-  kept=$(grep -vE '^(VIGIE_LANG|VIGIE_PORT|VIGIE_ADDRESS|VIGIE_HTTPS_PORT|DOCKER_GID|COMPOSE_FILE|VIGIE_SERVER|VIGIE_BIND|VIGIE_TOKEN)=' .env || true)
+  kept=$(grep -vE '^(VIGIE_LANG|VIGIE_PORT|VIGIE_ADDRESS|VIGIE_HTTPS_PORT|VIGIE_DIR|VIGIE_OWNER|DOCKER_GID|COMPOSE_FILE|VIGIE_SERVER|VIGIE_BIND|VIGIE_TOKEN)=' .env || true)
 fi
 (
   umask 077
@@ -304,6 +318,7 @@ fi
     [ -z "$kept" ] || printf '%s\n' "$kept"
   } >.env
   chmod 600 .env
+  [ "$(id -u)" != 0 ] || chown "$(stat -c %u:%g .)" .env
 )
 
 if [ -n "${VIGIE_IMAGE:-$(value VIGIE_IMAGE)}" ]; then
