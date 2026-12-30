@@ -144,7 +144,7 @@ var english = map[string]string{
 	"Coupure de courant": "Power cut", "Courant revenu": "Power back", "Disque presque plein": "Disk almost full", "Disque de nouveau normal": "Disk back to normal",
 	"Température élevée": "High temperature", "Température redevenue normale": "Temperature back to normal", "Machine injoignable": "Machine unreachable",
 	"De retour en ligne": "Back online", "Certificat bientôt expiré": "Certificate expiring soon", "Certificat renouvelé": "Certificate renewed", "Hors ligne": "Offline",
-	"Le conteneur tourne à nouveau": "The container is running again", "Raison": "Reason", "Adresse": "Address", "Durée de la panne": "Outage duration",
+	"Le conteneur tourne à nouveau": "The container is running again", " : ": ": ", "Raison": "Reason", "Adresse": "Address", "Durée de la panne": "Outage duration",
 	"Test des alertes": "Alert test", "Message d'essai demandé": "Test message requested", "message d'essai demandé": "test message requested",
 	"02/01/2006 à 15:04:05": "02/01/2006 at 15:04:05", "Statut %s": "%s status", "discussion %s": "chat %s", "vers %s": "to %s",
 

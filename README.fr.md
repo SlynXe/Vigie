@@ -2,45 +2,56 @@
 
 **[English version](README.md)**
 
-Un tableau de bord et une surveillance pour un serveur personnel, dans un seul petit programme : la page d'accueil avec tes services, les sondes qui te préviennent quand quelque chose tombe, et les courbes de la machine.
+Une page d'accueil avec tes services, des sondes qui préviennent quand quelque chose tombe et les courbes de tes machines : un seul petit programme pour un serveur personnel. Un binaire Go d'environ 13 Mo, qui occupe environ 13 Mio de mémoire.
+
+<p align="center">
+  <a href="docs/home.fr.jpg"><img src="docs/home.fr.jpg" width="49%" alt="Page d'accueil : un bandeau pour la sonde en panne, trois machines et les cartes des services"></a>
+  <a href="docs/usage.fr.jpg"><img src="docs/usage.fr.jpg" width="49%" alt="Page Consommation : mémoire, processeur et réseau de chaque conteneur et service"></a>
+</p>
+
+<p align="center"><sub>Captures d'une instance de test, avec des données inventées.</sub></p>
 
 - **Accueil** : des cartes vers tes services, avec une adresse pour le réseau local et une pour l'accès à distance (VPN type Tailscale). Vigie choisit la bonne selon la façon dont tu ouvres la page.
 - **Sondes** : HTTP, port TCP, ping et état d'un conteneur Docker, avec historique et disponibilité.
-- **Systèmes** : processeur, mémoire, disque, réseau, température et batterie de ta machine, et d'autres machines grâce à un petit agent ; le détail par conteneur sur la machine de Vigie.
+- **Systèmes** : processeur, mémoire, disque, réseau, température et batterie de ta machine, et d'autres machines grâce à un petit agent ; détail par conteneur.
 - **Alertes** quand une sonde tombe, puis quand elle revient : Discord, Telegram, e-mail, ntfy ou webhook.
-- Interface en anglais (par défaut) ou en français, base SQLite, un seul binaire Go, environ 10 Mio de mémoire.
+- Interface en anglais (par défaut) ou en français, base SQLite.
 
-> **Projet personnel, fourni tel quel, sans garantie et sans support.** Il n'a pas été audité. Utilise-le à tes risques. L'installer, c'est accepter la [licence](LICENSE) et les [conditions d'utilisation](CONDITIONS.md).
+## Démarrage rapide
 
-## Consommation
-
-| Élément | Mémoire | Processeur (part d'un cœur) |
-|---|---|---|
-| Vigie | environ 11 Mio | environ 0,6 % |
-| Lecteur Docker (facultatif) | environ 8 Mio | environ 0,2 % |
-| Agent, sur une autre machine | environ 5 Mio | environ 0,05 % |
-| Lecteur Docker de l'agent (facultatif) | environ 7 Mio | environ 0,1 % |
-
-Mesuré pendant 4 minutes sur un serveur personnel x86-64 à 4 cœurs, avec 13 sondes, 2 machines, 15 conteneurs et aucune page ouverte. Disque : l'image Docker pèse environ 6 Mo à télécharger, le binaire environ 13 Mo, et l'historique devrait se stabiliser autour de 30 Mo pour une installation de cette taille (estimation, pas encore observée). Non mesuré sur un Raspberry Pi.
-
-## Installation
-
-Il faut une machine **Linux** (PC, serveur ou Raspberry Pi, processeur x86-64 ou ARM) avec [Docker](https://docs.docker.com/engine/install/) et Docker Compose.
+Sur Linux (PC, serveur ou Raspberry Pi, x86-64 ou ARM) avec [Docker](https://docs.docker.com/engine/install/) et Docker Compose :
 
     git clone https://github.com/SlynXe/Vigie.git vigie
     cd vigie
     sh install.sh
 
-Le script fait d'abord accepter la licence et les conditions, puis demande quoi installer (Vigie ou un agent), puis le port, s’il faut ajouter le HTTPS et si Vigie peut voir tes conteneurs. Il lance ensuite l'application, puis affiche son adresse et le **code d'installation**. Ouvre l'adresse dans ton navigateur, clique sur « Créer le compte », saisis ce code avec le nom d'utilisateur et le mot de passe de ton choix, puis accepte la licence et les conditions. Le code évite que le premier venu sur ton réseau s'approprie l'installation.
+Le script affiche l'adresse à ouvrir et le **code d'installation** qui sert à créer ton compte. Sans le script : ajoute `VIGIE_LANG=fr` dans un fichier `.env`, lance `docker compose up -d --build`, puis `docker compose logs vigie` pour lire le code.
+
+**Tu viens d'Uptime Kuma ?** Une fois Vigie lancée, importe une copie de sa base ([détails](#importer-depuis-uptime-kuma-ou-sun-panel)) :
+
+    mkdir import
+    cp /chemin/vers/kuma.db* import/
+    sudo chown -R 1000:1000 import
+    docker compose run --rm -v "$PWD/import:/import" vigie import-kuma /import/kuma.db
+
+## Consommation
+
+| Élément | Mémoire | Processeur (part d'un cœur) |
+|---|---|---|
+| Vigie | environ 13 Mio | environ 0,6 % |
+| Lecteur Docker (facultatif) | environ 9 Mio | environ 0,2 % |
+| Agent, sur une autre machine | environ 6 Mio | environ 0,2 % |
+| Lecteur Docker de l'agent (facultatif) | environ 8 Mio | environ 0,1 % |
+
+La mémoire est celle qu'occupent les conteneurs en marche (`docker stats`), mesurée avec la version 1.4.0 sur un serveur personnel x86-64 à 4 cœurs avec 13 sondes, 2 machines et 8 conteneurs ; l'agent a été mesuré sur un petit VPS x86-64. La part de processeur est une moyenne sur 4 minutes. Sur le disque : l'image Docker pèse environ 6 Mo à télécharger, le binaire environ 13 Mo, et le dossier des données devrait se stabiliser autour de 30 Mo pour une installation de cette taille (estimation, pas encore observée). Non mesuré sur un Raspberry Pi.
+
+> **Projet personnel, fourni tel quel, sans garantie et sans support.** Il n'a pas été audité. Utilise-le à tes risques. L'installer, c'est accepter la [licence](LICENSE) et les [conditions d'utilisation](CONDITIONS.md). Lis les [notes de sécurité](#sécurité) avant de l'ouvrir au-delà de ton réseau.
+
+## Installation
+
+`install.sh` fait d'abord accepter la licence et les conditions, puis demande quoi installer (Vigie ou un agent), puis le port, s’il faut ajouter le HTTPS et si Vigie peut voir tes conteneurs. Il lance ensuite l'application, puis affiche son adresse et le code d'installation. Ouvre l'adresse dans ton navigateur, clique sur « Créer le compte », saisis ce code avec le nom d'utilisateur et le mot de passe de ton choix, puis accepte la licence et les conditions. Le code évite que le premier venu sur ton réseau s'approprie l'installation.
 
 La première compilation prend quelques minutes sur une petite machine.
-
-### Sans le script
-
-    docker compose up -d --build
-    docker compose logs vigie
-
-Ajoute d'abord `VIGIE_LANG=fr` dans un fichier `.env` pour l'avoir en français.
 
 ### Avec une image déjà construite
 
@@ -137,6 +148,10 @@ Au-delà des sondes, Vigie peut prévenir (chaque règle s'active ou se coupe da
 
 **Messages Discord.** Sur un salon Discord, **Personnaliser** change séparément le message de panne et celui de retour : titre, sous-titre, texte en plus, pied de message, barre de couleur, qui mentionner (@here, @everyone, un rôle ou un membre), image, lignes affichées, ainsi que le nom et la photo. Les textes acceptent `{name}`, `{state}`, `{reason}`, `{type}`, `{address}`, `{duration}`, `{host}` et `{date}`. Un aperçu suit ce que tu tapes, et **Envoyer un essai** l’envoie pour de vrai.
 
+<img src="docs/discord.fr.png" width="384" alt="Messages Discord : une panne puis le retour en ligne">
+
+<sub>Une panne et le retour en ligne, tels que reçus sur Discord ; l'adresse et la mention ont été remplacées.</sub>
+
 **Qui reçoit quoi.** Par défaut, chaque alerte part vers les moyens marqués « Par défaut ». Dans **Réglages → Qui reçoit quoi**, choisis d'autres destinataires pour une sonde, une machine ou un serveur de jeu. Pour un moyen réservé à une seule chose, coupe son bouton « Par défaut ».
 
 Les jetons et mots de passe sont enregistrés chiffrés dans la base (voir Sécurité) et ne sont jamais réaffichés.
@@ -191,24 +206,26 @@ Sur Raspberry Pi OS, la mémoire des conteneurs peut rester à 0 tant que le cgr
 - **HTTPS** (facultatif) : `install.sh` le propose, ou ajoute `-f compose.https.yaml`. Vigie répond alors aussi sur le port 8444 (`VIGIE_HTTPS_PORT`) avec un certificat auto-signé, dont l'empreinte SHA-256 est écrite dans les journaux. Pour un certificat à toi, monte-le et renseigne `VIGIE_TLS_CERT` et `VIGIE_TLS_KEY` (redémarre après un renouvellement). Les agents refusent un certificat auto-signé : laisse-les en HTTP sur ton VPN.
 - **N'expose pas le port HTTP sur internet** : publie le port HTTPS, ou place devant un mandataire inverse qui assure le HTTPS.
 - Un port publié par Docker contourne généralement les règles `ufw`. Par défaut Vigie écoute sur toutes les adresses IPv4 ; mets `VIGIE_ADDRESS` dans `.env` pour la limiter à une seule (celle de ton VPN par exemple). `VIGIE_ADDRESS=[::]` ajoute l'IPv6, souvent joignable depuis internet.
+- Pour signaler une faille ou changer la clé de chiffrement, voir [SECURITY.md](SECURITY.md#en-français). Modifier seulement `VIGIE_KEY` ne suffit pas : les secrets enregistrés deviendraient illisibles.
 - Les essais de connexion sont limités par adresse, plus sévèrement pour les adresses venues d'internet.
 - Les jetons d'alerte, webhooks, clés de panel et jetons d'agent sont chiffrés dans la base (AES-256-GCM). La clé est `VIGIE_KEY`, écrite par `install.sh` dans `.env` ; sans elle, Vigie crée `secret.key` à côté de la base. Le chiffrement protège une copie de la base seule, pas contre quelqu'un qui peut lire les deux, ou qui contrôle la machine.
 
 ## Importer depuis Uptime Kuma ou Sun-Panel
 
-Travaille sur une **copie** de la base (l'original n'est jamais modifié), prise de préférence outil arrêté :
+Les commandes pour Uptime Kuma sont dans le [démarrage rapide](#démarrage-rapide). Travaille sur une **copie** de la base (l'original n'est jamais modifié), prise de préférence outil arrêté. Pour Sun-Panel, même principe avec `database.db` et la commande `import-sunpanel`.
 
-    mkdir import
-    cp /chemin/vers/kuma.db* import/
-    sudo chown -R 1000:1000 import
-    docker compose run --rm -v "$PWD/import:/import" vigie import-kuma /import/kuma.db
+D'Uptime Kuma, Vigie reprend les sondes HTTP, port, ping et Docker avec leurs groupes, et les alertes Discord, Telegram et webhook. Les sondes « mot-clé » et « requête JSON » deviennent de simples sondes HTTP, qui ne vérifient plus le contenu ; les autres types sont ignorés, et listés. Si tu n'avais encore aucun moyen d'alerte, les alertes restent coupées après l'import pour éviter les doublons : réactive-les dans les réglages. Supprime ensuite le dossier `import`, qui contient des données sensibles.
 
-Pour Sun-Panel, même principe avec `database.db` et la commande `import-sunpanel`. Les sondes HTTP, port, ping et Docker, leurs groupes, ainsi que les alertes Discord, Telegram et webhook sont repris. Après un import depuis Uptime Kuma, les alertes sont coupées pour éviter les doublons : réactive-les dans les réglages. Supprime ensuite le dossier `import`, qui contient des données sensibles.
+## Ligne de commande
 
-## Autres commandes
+Les noms des commandes sont en français, même quand l'interface est en anglais : `sonde`, `alertes`, `systeme` (une machine) ; `liste`, `ajouter`, `supprimer`.
 
     docker exec vigie /vigie sonde liste
-    docker exec vigie /vigie alertes on|off|test
+    docker exec vigie /vigie alertes off
+    docker exec vigie /vigie alertes test
+    docker exec vigie /vigie help
+
+`alertes off` coupe toutes les alertes et `alertes on` les rétablit. `docker exec -it vigie /vigie passwd` redéfinit un mot de passe oublié.
 
 Variables d'environnement : `VIGIE_KEY` (clé de chiffrement), `VIGIE_HTTPS_ADDR`, `VIGIE_TLS_CERT`, `VIGIE_TLS_KEY`, `TZ` (fuseau horaire), `VIGIE_LANG` (`en` ou `fr`), `VIGIE_HOSTNAME` (nom de la machine tant que rien n'est saisi dans les réglages), `VIGIE_ADDR` (port d'écoute), `VIGIE_DATA` (dossier des données).
 

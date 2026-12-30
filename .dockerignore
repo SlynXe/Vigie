@@ -13,3 +13,5 @@ Dockerfile
 .gitattributes
 install.sh
 updater.sh
+docs
+SECURITY.md

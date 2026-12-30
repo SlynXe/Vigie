@@ -2,45 +2,58 @@
 
 **[Version française](README.fr.md)**
 
-A dashboard and monitoring tool for a personal server, in a single small program: a home page with your services, monitors that warn you when something goes down, and charts for the machine.
+A home page for your services, monitors that alert you when something goes down, and charts for your machines: one small program for a home server. A single Go binary of about 13 MB, using about 13 MiB of memory.
+
+<p align="center">
+  <a href="docs/home.jpg"><img src="docs/home.jpg" width="49%" alt="Home page: a banner for the monitor that is down, three machines and service cards"></a>
+  <a href="docs/usage.jpg"><img src="docs/usage.jpg" width="49%" alt="Usage page: memory, processor and network of each container and service"></a>
+</p>
+
+<p align="center"><sub>Screenshots of a test instance, with made-up data.</sub></p>
 
 - **Home**: cards linking to your services, with one address for the local network and one for remote access (a VPN such as Tailscale). Vigie picks the right one from the way you opened the page.
 - **Monitors**: HTTP, TCP port, ping and Docker container state, with history and uptime.
 - **Systems**: processor, memory, disk, network, temperature and battery of your machine, and of other machines through a small agent; per-container details.
 - **Alerts** when a monitor goes down, then when it recovers: Discord, Telegram, e-mail, ntfy or webhook.
-- Interface in English (default) or French, SQLite database, a single Go binary, about 10 MiB of memory.
+- Interface in English (default) or French, SQLite database.
 
-> **Personal project, provided as is, with no warranty and no support.** It has not been audited. Use it at your own risk. Installing it means accepting the [licence](LICENSE) and the [terms of use](CONDITIONS.md).
+## Quick start
 
-## Resource usage
-
-| Part | Memory | CPU (share of one core) |
-|---|---|---|
-| Vigie | about 11 MiB | about 0.6 % |
-| Docker reader (optional) | about 8 MiB | about 0.2 % |
-| Agent, on another machine | about 5 MiB | about 0.05 % |
-| Docker reader of the agent (optional) | about 7 MiB | about 0.1 % |
-
-Measured over 4 minutes on a 4-core x86-64 home server, with 13 monitors, 2 machines, 15 containers and no page open. Disk: the Docker image is about 6 MB to download, the binary about 13 MB, and the history should settle around 30 MB for a setup of this size (estimate, not yet observed). Not measured on a Raspberry Pi.
-
-## Installation
-
-You need a **Linux** machine (PC, server or Raspberry Pi, x86-64 or ARM processor) with [Docker](https://docs.docker.com/engine/install/) and Docker Compose.
+On Linux (PC, server or Raspberry Pi, x86-64 or ARM) with [Docker](https://docs.docker.com/engine/install/) and Docker Compose:
 
     git clone https://github.com/SlynXe/Vigie.git vigie
     cd vigie
     sh install.sh
 
-The script asks for the language, then for the licence and terms to be accepted, then what to install (Vigie or an agent), then the port, whether to add HTTPS and whether Vigie may see your containers. It starts the application and prints its address and the **setup code**. Open the address in your browser, click “Create account”, enter the code with the username and password of your choice, then accept the licence and the terms. The code stops whoever comes first on your network from taking over the installation.
+The script prints the address to open and the **setup code** to create your account. Without the script: `docker compose up -d --build`, then `docker compose logs vigie` to read the code.
+
+**Coming from Uptime Kuma?** Once Vigie runs, import a copy of its database ([details](#importing-from-uptime-kuma-or-sun-panel)):
+
+    mkdir import
+    cp /path/to/kuma.db* import/
+    sudo chown -R 1000:1000 import
+    docker compose run --rm -v "$PWD/import:/import" vigie import-kuma /import/kuma.db
+
+## Resource usage
+
+| Part | Memory | CPU (share of one core) |
+|---|---|---|
+| Vigie | about 13 MiB | about 0.6 % |
+| Docker reader (optional) | about 9 MiB | about 0.2 % |
+| Agent, on another machine | about 6 MiB | about 0.2 % |
+| Docker reader of the agent (optional) | about 8 MiB | about 0.1 % |
+
+Memory is what the running containers use (`docker stats`), measured on version 1.4.0 on a 4-core x86-64 home server with 13 monitors, 2 machines and 8 containers; the agent was measured on a small x86-64 VPS. The processor share is averaged over 4 minutes. On disk: the Docker image is about 6 MB to download, the binary about 13 MB, and the data folder should settle around 30 MB for a setup of this size (estimate, not yet observed). Not measured on a Raspberry Pi.
+
+> **Personal project, provided as is, with no warranty and no support.** It has not been audited. Use it at your own risk. Installing it means accepting the [licence](LICENSE) and the [terms of use](CONDITIONS.md). Read the [security notes](#security) before opening it beyond your network.
+
+## Installation
+
+`install.sh` asks for the language, then for the licence and terms to be accepted, then what to install (Vigie or an agent), then the port, whether to add HTTPS and whether Vigie may see your containers. It starts the application and prints its address and the setup code. Open the address in your browser, click “Create account”, enter the code with the username and password of your choice, then accept the licence and the terms. The code stops whoever comes first on your network from taking over the installation.
 
 The first build takes a few minutes on a small machine.
 
-### Without the script
-
-    docker compose up -d --build
-    docker compose logs vigie
-
-Put `VIGIE_LANG=fr` in a `.env` file first to get it in French.
+Without the script, the interface is in English; put `VIGIE_LANG=fr` in a `.env` file first to get it in French.
 
 ### With a prebuilt image
 
@@ -127,6 +140,10 @@ Beyond monitors, Vigie can warn you (each rule can be switched on or off) about:
 
 **Discord messages.** On a Discord channel, **Customise** changes the outage message and the recovery message separately: title, subtitle, extra text, footer, colour bar, who to mention (@here, @everyone, a role or a member), image, which lines show, plus the displayed name and picture. Texts accept `{name}`, `{state}`, `{reason}`, `{type}`, `{address}`, `{duration}`, `{host}` and `{date}`. A preview follows what you type, and **Send a test** sends it for real.
 
+<img src="docs/discord.png" width="398" alt="Preview in Vigie of a Discord outage message">
+
+<sub>Preview, in Vigie, of the Discord outage message.</sub>
+
 **Who receives what.** By default every alert goes to the channels marked “Default”. In **Settings → Who receives what**, pick other channels for a given monitor, machine or game server. For a channel reserved for one thing, turn its “Default” switch off.
 
 Tokens and passwords are stored encrypted in the database (see Security) and never shown again.
@@ -181,26 +198,28 @@ On Raspberry Pi OS, the memory of containers can read 0 until the memory cgroup 
 - **HTTPS** (optional): `install.sh` offers it, or add `-f compose.https.yaml`. Vigie then also answers on port 8444 (`VIGIE_HTTPS_PORT`) with a self-signed certificate, whose SHA-256 fingerprint is written in the logs. For a certificate of your own, mount it and set `VIGIE_TLS_CERT` and `VIGIE_TLS_KEY` (restart after renewing it). Agents refuse a self-signed certificate: leave them on HTTP over your VPN.
 - **Do not expose the HTTP port to the internet**: publish the HTTPS one, or put a reverse proxy providing HTTPS in front.
 - A port published by Docker usually bypasses `ufw` rules. By default Vigie listens on every IPv4 address; set `VIGIE_ADDRESS` in `.env` to limit it to one (your VPN address for instance). `VIGIE_ADDRESS=[::]` adds IPv6, which is often reachable from the internet.
+- To report a vulnerability, or to change the encryption key, see [SECURITY.md](SECURITY.md). Editing `VIGIE_KEY` alone is not enough: the stored secrets would become unreadable.
 - Sign-in attempts are limited per address, and more strictly for addresses from the internet.
 - Alert tokens, webhooks, panel keys and agent tokens are encrypted in the database (AES-256-GCM). The key is `VIGIE_KEY`, written by `install.sh` in `.env`; without it, Vigie creates `secret.key` next to the database. Encryption protects a copy of the database alone, not someone who can read both, or who controls the machine.
 
 ## Importing from Uptime Kuma or Sun-Panel
 
-Work on a **copy** of the database (the original is never modified), preferably taken with the tool stopped:
+The Uptime Kuma commands are in the [quick start](#quick-start). Work on a **copy** of the database (the original is never modified), preferably taken with the tool stopped. For Sun-Panel, same idea with `database.db` and the `import-sunpanel` command.
 
-    mkdir import
-    cp /path/to/kuma.db* import/
-    sudo chown -R 1000:1000 import
-    docker compose run --rm -v "$PWD/import:/import" vigie import-kuma /import/kuma.db
+From Uptime Kuma, Vigie takes the HTTP, port, ping and Docker monitors with their groups, and the Discord, Telegram and webhook alerts. “Keyword” and “JSON query” monitors become plain HTTP monitors, which no longer check the content; other types are skipped, and listed. If you had no alert channel yet, alerts stay off after the import to avoid duplicates: turn them back on in the settings. Then delete the `import` folder, which contains sensitive data.
 
-For Sun-Panel, same idea with `database.db` and the `import-sunpanel` command. After an import from Uptime Kuma, alerts are turned off to avoid duplicates: turn them back on in the settings. Then delete the `import` folder, which contains sensitive data.
+## Command line
 
-## Other commands
+The command names are **in French only**, even when the interface is in English: `sonde` is a monitor, `alertes` alerts, `systeme` a machine; `liste` lists, `ajouter` adds, `supprimer` deletes.
 
     docker exec vigie /vigie sonde liste
-    docker exec vigie /vigie alertes on|off|test
+    docker exec vigie /vigie alertes off
+    docker exec vigie /vigie alertes test
+    docker exec vigie /vigie help
 
-Command names are in French (`sonde` is a monitor, `alertes` alerts, `systeme` a system). Environment variables: `VIGIE_KEY`, `VIGIE_HTTPS_ADDR`, `VIGIE_TLS_CERT`, `VIGIE_TLS_KEY`, `TZ`, `VIGIE_LANG` (`fr` or `en`), `VIGIE_HOSTNAME`, `VIGIE_ADDR`, `VIGIE_DATA`.
+`alertes off` stops all alerts and `alertes on` resumes them. `docker exec -it vigie /vigie passwd` sets a forgotten password.
+
+Environment variables: `VIGIE_KEY`, `VIGIE_HTTPS_ADDR`, `VIGIE_TLS_CERT`, `VIGIE_TLS_KEY`, `TZ`, `VIGIE_LANG` (`fr` or `en`), `VIGIE_HOSTNAME`, `VIGIE_ADDR`, `VIGIE_DATA`.
 
 Data is in the `vigie-data` Docker volume. Back it up, along with the `.env` file: without its `VIGIE_KEY`, alert channels, panels and agent tokens have to be entered again.
 

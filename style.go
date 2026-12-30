@@ -179,7 +179,7 @@ func discordMessage(a Alert) map[string]any {
 	var quoted []string
 	for _, l := range a.Lines {
 		if !hidden[l[0]] {
-			quoted = append(quoted, "> **"+l[0]+"** : "+markdown.Replace(l[1]))
+			quoted = append(quoted, "> **"+l[0]+"**"+say(" : ")+markdown.Replace(l[1]))
 		}
 	}
 	if len(quoted) > 0 {

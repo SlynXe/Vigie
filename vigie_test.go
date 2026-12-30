@@ -1267,7 +1267,7 @@ func TestEnglish(t *testing.T) {
 	defer setLanguage("fr")
 	alert := eventAlert("nas", Event{Name: "web", Type: "docker", Status: "up", Duration: 90000, TS: time.Now().Unix()})
 	text := alert.Subtitle + " " + alert.text()
-	for _, want := range []string{"Back online", "Reason : The container is running again", "Type : Docker container", "Outage duration : 1 d 1 h", "nas · "} {
+	for _, want := range []string{"Back online", "Reason: The container is running again", "Type: Docker container", "Outage duration: 1 d 1 h", "nas · "} {
 		if !strings.Contains(text, want) {
 			t.Errorf("sans %q : %s", want, text)
 		}

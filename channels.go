@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html"
 	"io"
 	"mime"
@@ -103,7 +102,7 @@ func oneLine(s string) string { return strings.NewReplacer("\r", " ", "\n", " ")
 func (a Alert) text() string {
 	var b strings.Builder
 	for _, l := range a.Lines {
-		fmt.Fprintf(&b, "%s : %s\n", l[0], oneLine(l[1]))
+		b.WriteString(l[0] + say(" : ") + oneLine(l[1]) + "\n")
 	}
 	b.WriteString(a.footer())
 	return b.String()
@@ -194,7 +193,7 @@ var (
 func telegramText(a Alert) string {
 	quoted := make([]string, len(a.Lines))
 	for i, l := range a.Lines {
-		quoted[i] = "<b>" + l[0] + "</b> : " + html.EscapeString(oneLine(l[1]))
+		quoted[i] = "<b>" + l[0] + "</b>" + say(" : ") + html.EscapeString(oneLine(l[1]))
 	}
 	return "<b>" + html.EscapeString(oneLine(a.Name)) + "</b>\n\n" + a.Subtitle + "\n<blockquote>" +
 		strings.Join(quoted, "\n") + "</blockquote>\n<i>" + html.EscapeString(a.footer()) + "</i>"
@@ -222,7 +221,7 @@ func sendNtfy(ctx context.Context, client *http.Client, cfg map[string]string, a
 		tag = "green_circle"
 	}
 	return postJSON(ctx, client, cfg["server"], headers, map[string]any{
-		"topic": cfg["topic"], "title": oneLine(a.Name) + " : " + a.Subtitle, "message": a.text(),
+		"topic": cfg["topic"], "title": oneLine(a.Name) + say(" : ") + a.Subtitle, "message": a.text(),
 		"tags": []string{tag}, "priority": priority,
 	})
 }
@@ -235,7 +234,7 @@ func sendGeneric(ctx context.Context, client *http.Client, cfg map[string]string
 }
 
 func emailBody(cfg map[string]string, a Alert, to []string) []byte {
-	subject := "[" + oneLine(a.Host) + "] " + oneLine(a.Name) + " : " + a.Subtitle
+	subject := "[" + oneLine(a.Host) + "] " + oneLine(a.Name) + say(" : ") + a.Subtitle
 	return []byte("From: " + cfg["from"] + "\r\nTo: " + strings.Join(to, ", ") +
 		"\r\nSubject: " + mime.QEncoding.Encode("utf-8", subject) +
 		"\r\nDate: " + time.Now().Format(time.RFC1123Z) +
