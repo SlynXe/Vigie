@@ -40,6 +40,9 @@ func ImportKuma(st *Store, path string, out io.Writer) error {
 		groups[id] = name
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
 	existing, err := st.Monitors()
 	if err != nil {

@@ -176,10 +176,7 @@ func (s *Store) migratePanel() error {
 	return err
 }
 
-var pteroHTTP = &http.Client{
-	Timeout:       10 * time.Second,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+var pteroHTTP = noRedirectClient(10 * time.Second)
 
 func pteroURL(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -600,7 +597,7 @@ func (s *Server) savePanel(w http.ResponseWriter, r *http.Request) {
 	}
 	panels, err := s.st.Panels()
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	var p panel

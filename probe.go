@@ -86,6 +86,9 @@ func probeHTTP(ctx context.Context, m Monitor) Result {
 	if m.IgnoreTLS {
 		client.Transport = unverified
 	}
+	if m.Connect != "" {
+		client.Transport = directTransport(m.Target, m.Connect, m.IgnoreTLS)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.Target, nil)
 	if err != nil {
 		return Result{Msg: say("Adresse invalide")}
@@ -109,6 +112,34 @@ func probeHTTP(ctx context.Context, m Monitor) Result {
 		}
 	}
 	return Result{Ms: ms, Msg: say("Réponse HTTP %d (attendu : %s)", res.StatusCode, m.Codes), CertExpiry: expiry}
+}
+
+func directAddress(value string) bool {
+	host, port, err := net.SplitHostPort(value)
+	if err != nil {
+		return len(value) <= 200 && hostName.MatchString(value)
+	}
+	p, err := strconv.Atoi(port)
+	return err == nil && p >= 1 && p <= 65535 && len(host) <= 200 && hostName.MatchString(host)
+}
+
+func directTransport(target, connect string, insecure bool) *http.Transport {
+	transport, name := newTransport(insecure), ""
+	if u, err := url.Parse(target); err == nil {
+		name = u.Hostname()
+	}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if host, port, err := net.SplitHostPort(addr); err == nil && strings.EqualFold(host, name) {
+			if _, _, err := net.SplitHostPort(connect); err == nil {
+				addr = connect
+			} else {
+				addr = net.JoinHostPort(connect, port)
+			}
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+	return transport
 }
 
 func probeTCP(ctx context.Context, target string) Result {
@@ -150,7 +181,7 @@ func explain(err error) string {
 	}
 	msg := err.Error()
 	if len(msg) > 200 {
-		msg = msg[:200]
+		msg = strings.ToValidUTF8(msg[:200], "")
 	}
 	return msg
 }
@@ -230,14 +261,7 @@ func probeSnapshot(path, name string, now time.Time) Result {
 	if !ok {
 		return Result{Skip: now.Sub(startedAt) < snapshotGrace, Msg: translate(language(), errNoSnapshot)}
 	}
-	for _, c := range snap.States {
-		if c.Name == name {
-			missing.Delete(path + name)
-			return stateResult(c)
-		}
-	}
-	first, _ := missing.LoadOrStore(path+name, snap.TS)
-	return Result{Skip: first.(int64) >= snap.TS, Msg: say("Conteneur introuvable")}
+	return findContainer(path, name, snap.States, snap.TS)
 }
 
 func stateResult(s containerState) Result {

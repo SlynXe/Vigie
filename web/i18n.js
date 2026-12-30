@@ -1,6 +1,11 @@
 'use strict';
 
 const EN = {
+  'Adresse directe (facultatif)': 'Direct address (optional)',
+  'Vigie contacte cette adresse sans passer par le DNS, en gardant le nom du site. Derrière Cloudflare, la page est testée sans y compter comme visite.': 'Vigie contacts this address without going through DNS, keeping the site name. Behind Cloudflare, the page is checked without counting as a visit there.',
+  'Raccourcis': 'Shortcuts',
+  'Mémoire utilisée': 'Memory used',
+  'Dans la liste : {0}': 'In the list: {0}',
   'Masquer la sélection ({0})': 'Hide selection ({0})',
   'Annuler': 'Cancel',
   'Réafficher la sélection ({0})': 'Show selection again ({0})',
@@ -12,7 +17,7 @@ const EN = {
   'Rien à afficher ici : tout est masqué ou coupé dans les réglages.': 'Nothing to show here: everything is hidden or switched off in the settings.',
   'Afficher les conteneurs Docker': 'Show Docker containers',
   'Afficher les services': 'Show services',
-  '{0} conteneurs · {1} services': '{0} containers · {1} services',
+  'Conteneurs : {0} · services : {1}': 'Containers: {0} · services: {1}',
   'Docker {0} · services {1}': 'Docker {0} · services {1}',
   'service': 'service',
   'Le réseau n’est pas mesuré pour un service': 'Network is not measured for a service',
@@ -124,7 +129,7 @@ const EN = {
   'Sur 1, 5 et 15 minutes': 'Over 1, 5 and 15 minutes', 'Reçu {0}, envoyé {1}': 'Received {0}, sent {1}',
   'Coupure de courant : sur batterie': 'Power cut: running on battery', 'Sur secteur': 'On mains power',
   'Dernière heure : de {0} à {1}': 'Last hour: from {0} to {1}', 'Service': 'Service', 'Machine': 'Machine', 'Mesure en cours…': 'Measuring…', 'Mémoire, 1 h': 'Memory, 1 h',
-  'Services en marche': 'Running services', 'conteneurs Docker': 'Docker containers', 'Conteneurs Docker': 'Docker containers', 'de {0}, soit {1} %': 'of {0}, that is {1}%', 'de toute la machine': 'of the whole machine',
+  'Services en marche': 'Running services', 'conteneurs Docker': 'Docker containers', 'de {0}, soit {1} %': 'of {0}, that is {1}%', 'de toute la machine': 'of the whole machine',
   '{0} consomme {1} de {2}': '{0} uses {1} of {2}', 'Partage le réseau de la machine ou n’en a pas': 'Shares the machine network or has none',
   'Ajouter une catégorie': 'Add a category', 'Renommer la catégorie': 'Rename category', 'Nom': 'Name', 'Services': 'Services', ' (masqué)': ' (hidden)',
   'Monter {0}': 'Move {0} up', 'Descendre {0}': 'Move {0} down', 'Renommer': 'Rename', 'Renommer {0}': 'Rename {0}', 'la catégorie « {0} »': 'the category “{0}”',
@@ -161,7 +166,6 @@ const EN = {
   'Langue de cette installation': 'Language of this installation', 'Utilisée pour les alertes, les messages des sondes et par défaut à l’écran.': 'Used for alerts, monitor messages and as the default on screen.',
   'Titre et heure': 'Title and clock', 'Tableau des systèmes': 'Systems table', 'Catégories affichées': 'Categories shown', 'arrêté': 'stopped',
   'Vigie n’a pas accès à Docker. C’est facultatif : le fichier README explique comment l’activer.': 'Vigie has no access to Docker. This is optional: the README explains how to enable it.',
-  'Les conteneurs décochés disparaissent des graphiques et du tableau de consommation.': 'Containers switched off disappear from the charts and the usage table.',
   'Adresse du webhook': 'Webhook address', 'Crée un bot avec @BotFather, envoie-lui un message, puis relève l’identifiant de la discussion.': 'Create a bot with @BotFather, send it a message, then get the chat identifier.',
   'Jeton du bot': 'Bot token', 'Identifiant de la discussion': 'Chat identifier', '123456789 ou @canal': '123456789 or @channel', 'Serveur SMTP': 'SMTP server', 'Port': 'Port', 'Chiffrement': 'Encryption',
   'Nom d’utilisateur (facultatif)': 'Username (optional)', 'Expéditeur': 'From', 'Destinataires': 'To', 'séparés par des virgules': 'comma separated', 'Serveur': 'Server', 'Sujet': 'Topic',

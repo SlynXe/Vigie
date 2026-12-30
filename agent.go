@@ -60,12 +60,16 @@ func agentHandler(token string, latest func() Report) http.Handler {
 	return mux
 }
 
+func buildReport(metrics *Metrics, info HostInfo, units *unitReader, now time.Time) Report {
+	snap, _ := loadSnapshot(snapshotPath(), now)
+	return Report{Sample: metrics.sample(now), Info: info, Containers: append(snap.Containers, units.sample(now)...), States: snap.States}
+}
+
 func serveAgent(ctx context.Context, listen, token string) error {
 	metrics := NewMetrics("/")
 	info := readHostInfo()
 	var mu sync.Mutex
 	last := Report{Sample: metrics.Last(), Info: info}
-	path := snapshotPath()
 	var units unitReader
 	units.sample(time.Now())
 	go func() {
@@ -76,9 +80,9 @@ func serveAgent(ctx context.Context, listen, token string) error {
 			case <-ctx.Done():
 				return
 			case now := <-tick.C:
-				sample, containers := metrics.sample(now), append(readSnapshot(path, now), units.sample(now)...)
+				report := buildReport(metrics, info, &units, now)
 				mu.Lock()
-				last.Sample, last.Containers = sample, containers
+				last = report
 				mu.Unlock()
 			}
 		}
@@ -132,7 +136,7 @@ func runAgent() error {
 		case <-ctx.Done():
 			return nil
 		case now := <-tick.C:
-			err := sendReport(ctx, client, server, token, Report{Sample: metrics.sample(now), Info: info, Containers: append(readSnapshot(snapshotPath(), now), units.sample(now)...)})
+			err := sendReport(ctx, client, server, token, buildReport(metrics, info, &units, now))
 			switch {
 			case err != nil && err.Error() != problem && ctx.Err() == nil:
 				problem = err.Error()

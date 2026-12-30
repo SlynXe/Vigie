@@ -1197,15 +1197,16 @@ func TestRemoteContainers(t *testing.T) {
 	if err := writeSnapshot(path, []ServiceUsage{{Name: "web", Mem: 123, CPU: &cpu}}, nil, now); err != nil {
 		t.Fatal(err)
 	}
-	if got := readSnapshot(path, now); len(got) != 1 || got[0].Name != "web" {
-		t.Fatal(got)
+	written, ok := loadSnapshot(path, now)
+	if !ok || len(written.Containers) != 1 || written.Containers[0].Name != "web" {
+		t.Fatal(written)
 	}
-	if readSnapshot(path, now.Add(2*time.Minute)) != nil {
+	if _, ok := loadSnapshot(path, now.Add(2*time.Minute)); ok {
 		t.Error("relevé périmé accepté")
 	}
 	n := NewNotifier(st)
 	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
-	report := Report{Sample: Sample{RAMTotal: 1000}, Containers: readSnapshot(path, now)}
+	report := Report{Sample: Sample{RAMTotal: 1000}, Containers: written.Containers}
 	for _, at := range []time.Time{now.Add(-2 * time.Minute), now} {
 		if err := app.ingest(id, report, at); err != nil {
 			t.Fatal(err)
@@ -2380,8 +2381,198 @@ func TestHiddenPerMachine(t *testing.T) {
 	}
 }
 
+func TestAddressShortcuts(t *testing.T) {
+	st := newStore(t)
+	if err := st.SetPassword("admin", "mot-de-passe"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.AddSystem("alpha", "http://100.64.0.2:8096"); err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := st.AddSystem("beta", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := NewNotifier(st)
+	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
+	report := httptest.NewRequest("POST", "/api/agent/report", strings.NewReader(`{"sample":{},"info":{}}`))
+	report.Header.Set("X-Vigie", "1")
+	report.Header.Set("Authorization", "Bearer "+token)
+	report.RemoteAddr = "100.64.0.9:50000"
+	w := httptest.NewRecorder()
+	app.Handler().ServeHTTP(w, report)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	session, _, ok := st.Login("admin", "mot-de-passe", false, time.Now())
+	if !ok {
+		t.Fatal("connexion")
+	}
+	state := func(signed bool) string {
+		req := fromHome("/api/state")
+		if signed {
+			req.AddCookie(&http.Cookie{Name: cookieName, Value: session})
+		}
+		w := httptest.NewRecorder()
+		app.Handler().ServeHTTP(w, req)
+		return w.Body.String()
+	}
+	body := state(true)
+	for _, want := range []string{`"address":"192.168.1.10"`, `{"name":"alpha","address":"100.64.0.2"}`, `{"name":"beta","address":"100.64.0.9"}`} {
+		if !strings.Contains(body, want) {
+			t.Error("raccourci absent :", want, body)
+		}
+	}
+	if anonymous := state(false); strings.Contains(anonymous, "100.64.0.2") || strings.Contains(anonymous, "100.64.0.9") {
+		t.Error("adresses visibles sans compte")
+	}
+}
+
+func TestDirectAddress(t *testing.T) {
+	var seen string
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r.Host + " " + r.UserAgent() }))
+	defer site.Close()
+	m := NewMonitor()
+	m.Name, m.Type, m.Target = "Site", "http", "http://site.invalid/page"
+	m.Connect = strings.TrimPrefix(site.URL, "http://")
+	if r := Probe(context.Background(), m); !r.OK {
+		t.Fatal(r.Msg)
+	}
+	if seen != "site.invalid Vigie" {
+		t.Error("nom du site ou agent perdu :", seen)
+	}
+	st := newStore(t)
+	if err := st.SaveMonitor(&m); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.Monitor(m.ID)
+	if err != nil || saved.Connect != m.Connect {
+		t.Fatal(err, saved.Connect)
+	}
+	n := NewNotifier(st)
+	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
+	w := httptest.NewRecorder()
+	app.Handler().ServeHTTP(w, fromHome("/api/state"))
+	if strings.Contains(w.Body.String(), m.Connect) {
+		t.Error("adresse directe visible sans compte")
+	}
+	for _, bad := range []string{"http://x", "a b", "hote:99999", "-x/y"} {
+		broken := saved
+		broken.Connect = bad
+		if broken.Validate() == nil {
+			t.Error("adresse acceptée :", bad)
+		}
+	}
+	for _, good := range []string{"100.64.0.2", "serveur.lan:8443", "fd00::1", "[fd00::1]:443"} {
+		fine := saved
+		fine.Connect = good
+		if err := fine.Validate(); err != nil {
+			t.Error(good, err)
+		}
+	}
+	saved.Type, saved.Target = "ping", "exemple.com"
+	if err := saved.Validate(); err != nil || saved.Connect != "" {
+		t.Error("adresse directe conservée hors HTTP", err, saved.Connect)
+	}
+}
+
+func TestRemoteDockerProbe(t *testing.T) {
+	st := newStore(t)
+	id, _, err := st.AddSystem("alpha", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := NewNotifier(st)
+	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
+	later := time.Now().Add(snapshotGrace)
+	if r := st.probeRemote(id+9, "web", later); r.OK || r.Msg != "Machine introuvable" {
+		t.Error(r)
+	}
+	if r := st.probeRemote(id, "web", later); r.OK || r.Skip || r.Msg != "La machine ne répond plus" {
+		t.Error(r)
+	}
+	at := time.Now()
+	report := Report{Sample: Sample{RAMTotal: 1}}
+	if err := app.ingest(id, report, at); err != nil {
+		t.Fatal(err)
+	}
+	if r := st.probeRemote(id, "web", at); r.OK || !strings.Contains(r.Msg, "agent") {
+		t.Error("agent sans état :", r)
+	}
+	report.States = []containerState{{Name: "web", Running: true, Status: "running"}, {Name: "arret", Status: "exited"}}
+	if err := app.ingest(id, report, at); err != nil {
+		t.Fatal(err)
+	}
+	if r := st.probeRemote(id, "web", at); !r.OK {
+		t.Error(r)
+	}
+	if r := st.probeRemote(id, "arret", at); r.OK || r.Skip {
+		t.Error(r)
+	}
+	if r := st.probeRemote(id, "absent", at); r.OK || !r.Skip {
+		t.Error("absent d'un seul relevé :", r)
+	}
+	if err := app.ingest(id, report, at.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if r := st.probeRemote(id, "absent", at.Add(10*time.Second)); r.OK || r.Skip {
+		t.Error("absent de deux relevés :", r)
+	}
+	names, err := app.dockerNames(context.Background(), id)
+	if err != nil || strings.Join(names, ",") != "arret,web" {
+		t.Error(names, err)
+	}
+	m := NewMonitor()
+	m.Name, m.Type, m.Target, m.System = "Distant", "docker", "web", id
+	if err := st.SaveMonitor(&m); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := st.Monitor(m.ID); err != nil || saved.System != id {
+		t.Fatal(err, saved.System)
+	}
+	m.Type, m.Target = "ping", "exemple.com"
+	if err := m.Validate(); err != nil || m.System != 0 {
+		t.Error("machine conservée hors Docker", err, m.System)
+	}
+}
+
 func TestMain(m *testing.M) {
 	hostCgroup, cgroupDir, dockerSocket = "absent", "absent", "absent"
 	setLanguage("fr")
 	os.Exit(m.Run())
+}
+
+func TestCorrections(t *testing.T) {
+	st := newStore(t)
+	if err := st.SetSystemDocker(999, true); !errors.Is(err, sql.ErrNoRows) {
+		t.Error("système inconnu accepté", err)
+	}
+	off, tooHigh := false, 200
+	if st.SetRules(rulesPatch{Disk: &off, DiskPct: &tooHigh}) == nil {
+		t.Error("seuil hors limites accepté")
+	}
+	if !st.Rules().Disk {
+		t.Error("réglage enregistré malgré un seuil refusé")
+	}
+
+	now := time.Now()
+	l := &limiter{fails: map[string][]time.Time{"gardé": {now.Add(-2 * failWindow), now, now}}}
+	for i := range 1001 {
+		l.fails[strconv.Itoa(i)] = []time.Time{now}
+	}
+	l.attempt("192.168.1.2", now)
+	if got := l.fails["gardé"]; len(got) != 2 {
+		t.Error("compteur faussé par la purge", len(got))
+	}
+
+	if _, err := hashPassword(strings.Repeat("é", 40), "motdepasse"); err != nil {
+		t.Error("nom accentué refusé", err)
+	}
+	path := filepath.Join(t.TempDir(), "journal")
+	if err := os.WriteFile(path, []byte("abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if tail(path, 3) != "def" || tail(path, 100) != "abcdef" || tail(path+".absent", 3) != "" {
+		t.Error("fin de journal", tail(path, 3))
+	}
 }

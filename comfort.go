@@ -3,6 +3,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"log"
+	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,11 +59,14 @@ func (s *Server) containerLabels(user string) map[string]string {
 	return labels
 }
 
-func (s *Store) kindShown(name string) bool {
-	if isUnit(name) {
-		return s.Setting("show_services", "1") == "1"
+func (s *Store) kinds() func(string) bool {
+	services, containers := s.Setting("show_services", "1") == "1", s.Setting("show_docker", "1") == "1"
+	return func(name string) bool {
+		if isUnit(name) {
+			return services
+		}
+		return containers
 	}
-	return s.Setting("show_docker", "1") == "1"
 }
 
 func (s *Store) hiddenLists() map[string][]string {
@@ -172,6 +178,52 @@ func (s *Store) mutedUntil(now int64) int64 {
 		return 0
 	}
 	return until
+}
+
+type knownAddress struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+func (s *Store) seenFrom(system int64, address string) {
+	_, _ = s.db.Exec(`UPDATE systems SET seen=?1 WHERE id=?2 AND seen<>?1`, address, system)
+}
+
+func (s *Server) rememberAddress(r *http.Request) {
+	host := hostOnly(r.Host)
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.IsLoopback() || !privateAddress(ip) || s.st.Setting("local_address", "") == host {
+		return
+	}
+	if err := s.st.SetSetting("local_address", host); err != nil {
+		log.Print(say("adresse de la machine : %v", err))
+	}
+}
+
+func (s *Store) addresses(localName string) ([]knownAddress, error) {
+	out := []knownAddress{}
+	if local := s.Setting("local_address", ""); local != "" {
+		out = append(out, knownAddress{localName, local})
+	}
+	rows, err := s.db.Query(`SELECT name,url,seen FROM systems ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, pulled, seen string
+		if err := rows.Scan(&name, &pulled, &seen); err != nil {
+			return nil, err
+		}
+		address := seen
+		if pulled != "" {
+			address = hostOnly(hostOf(pulled))
+		}
+		if address != "" {
+			out = append(out, knownAddress{name, address})
+		}
+	}
+	return out, rows.Err()
 }
 
 func muted(q querier, at int64) bool {

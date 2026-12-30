@@ -26,22 +26,44 @@ function el(tag, attrs, ...children) {
 }
 
 async function api(method, url, body) {
-  const res = await fetch(url, {
-    method,
-    headers: method === 'GET' ? { 'X-Lang': LANG } : { 'Content-Type': 'application/json', 'X-Vigie': '1', 'X-Lang': LANG },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const headers = { 'X-Lang': LANG };
+  const file = body instanceof Blob;
+  if (method !== 'GET') headers['X-Vigie'] = '1';
+  if (body !== undefined && !file) headers['Content-Type'] = 'application/json';
+  const res = await fetch(url, { method, headers, body: body === undefined || file ? body : JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || t('Erreur {0}', res.status));
   return data;
 }
+
+const button = (text, onclick, extra = '', aria = null) => el('button', { type: 'button', class: ('btn ' + extra).trim(), 'aria-label': aria, onclick }, text);
+
+const chain = async (done, next) => {
+  await done;
+  await next();
+};
+
+function every(ms, run) {
+  const timer = setInterval(() => { if (!document.hidden && tooltip.hidden) run(); }, ms);
+  return () => clearInterval(timer);
+}
+
+let flashTimer = null;
+window.addEventListener('unhandledrejection', (e) => {
+  e.preventDefault();
+  const box = $('#flash');
+  box.textContent = e.reason?.message || String(e.reason);
+  box.hidden = false;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { box.hidden = true; }, 6000);
+});
 
 const num = (v, d = 1) => v.toLocaleString(LOCALE, { maximumFractionDigits: d });
 const pct = (v) => (v === null || v === undefined ? '—' : num(v, v >= 99 && v < 100 ? 2 : 1) + ' %');
 const gib = (b) => num(b / 2 ** 30, 1) + t(' Gio');
 const bytes = (b) => (b >= 2 ** 30 ? gib(b) : num(b / 2 ** 20, b < 10 * 2 ** 20 ? 1 : 0) + t(' Mio'));
 const rate = (b) => (b >= 1e6 ? num(b / 1e6, 1) + t(' Mo/s') : num(b / 1e3, b < 10e3 ? 1 : 0) + t(' Ko/s'));
-const dateTime = (t) => new Date(t * 1000).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' });
+const dateTime = (ts) => new Date(ts * 1000).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' });
 
 function duration(s) {
   if (s < 60) return s + t(' s');
@@ -93,7 +115,7 @@ const RANGES = [['24h', t('24 h')], ['7j', t('7 j')], ['30j', t('30 j')], ['90j'
 function openDialog(title, ...content) {
   dialog.replaceChildren(
     el('div', { class: 'dialog-head' }, el('h2', {}, title),
-      el('button', { type: 'button', class: 'btn icon-btn', 'aria-label': t('Fermer'), onclick: () => dialog.close() }, '✕')),
+      button('✕', () => dialog.close(), 'icon-btn', t('Fermer'))),
     ...content);
   if (!dialog.open) dialog.showModal();
 }
@@ -174,7 +196,9 @@ async function logout() {
   await refresh(true);
 }
 
-$('#account').addEventListener('click', () => (state && state.user ? (location.hash = '#/reglages') : state && !state.hasUser ? setupDialog() : loginDialog()));
+const accountLabel = () => (state.hasUser ? t('Se connecter') : t('Créer le compte'));
+
+$('#account').addEventListener('click', () => (state?.user ? (location.hash = '#/reglages') : loginDialog()));
 
 function showTooltip(x, y, head, rows) {
   tooltip.replaceChildren(el('span', {}, head), ...rows.map((r) => {
@@ -229,14 +253,14 @@ function cardNode(card) {
   }
   return el('article', { class: 'card', 'data-monitor': card.monitorId || null }, icon,
     el('div', { class: 'card-body' },
-      el('h3', {}, el('a', { href: pickURL(card, useLan), target: '_blank', rel: 'noopener', class: 'stretched' }, card.title)),
+      el('h3', {}, el('a', { href: pickURL(card, useLan) || null, target: '_blank', rel: 'noopener', class: 'stretched' }, card.title)),
       card.description ? el('p', {}, card.description) : null,
       el('span', { class: 'card-state', hidden: true }),
       editing ? el('div', { class: 'card-edit' },
-        el('button', { type: 'button', class: 'btn icon-btn', 'aria-label': t('Déplacer avant'), onclick: () => moveCard(card, -1) }, '←'),
-        el('button', { type: 'button', class: 'btn icon-btn', 'aria-label': t('Déplacer après'), onclick: () => moveCard(card, 1) }, '→'),
-        el('button', { type: 'button', class: 'btn', onclick: () => cardForm(card) }, t('Modifier')),
-        el('button', { type: 'button', class: 'btn danger', onclick: () => confirmDelete(t('la carte « {0} »', card.title), () => api('DELETE', 'api/cards/' + card.id)) }, t('Supprimer')),
+        button('←', () => moveCard(card, -1), 'icon-btn', t('Déplacer avant')),
+        button('→', () => moveCard(card, 1), 'icon-btn', t('Déplacer après')),
+        button(t('Modifier'), () => cardForm(card)),
+        button(t('Supprimer'), () => confirmDelete(t('la carte « {0} »', card.title), () => api('DELETE', 'api/cards/' + card.id)), 'danger'),
       ) : null),
     card.monitorId ? el('span', { class: 'card-dot', role: 'img' }) : null);
 }
@@ -250,14 +274,18 @@ function updateCardState(node, m) {
   const text = node.querySelector('.card-state');
   text.hidden = status.key === 'up';
   text.textContent = status.label;
+  text.className = 'card-state status-' + status.key;
   node.classList.toggle('is-down', status.key === 'down');
 }
 
-function meter(percent) {
+function meter(percent, kind = 'meter') {
   const fill = el('span', {});
   fill.style.width = Math.min(Math.max(percent || 0, 0), 100) + '%';
-  return el('span', { class: 'meter', 'data-level': percent >= 90 ? 'high' : percent >= 75 ? 'mid' : '' }, fill);
+  return el('span', { class: kind, 'data-level': percent >= 90 ? 'high' : percent >= 75 ? 'mid' : '' }, fill);
 }
+
+const valueCell = (value, percent, title) => el('td', { title },
+  el('span', { class: 'sysvalue' }, value, percent === undefined ? null : meter(percent)));
 
 const ICONS = {
   host: 'M4 5h16v6H4zM4 13h16v6H4zM7 8h.01M7 16h.01',
@@ -292,19 +320,17 @@ function systemsTable() {
       return line(el('td', { colspan: columns.length - 1, class: 'muted' },
         sys.lastSeen ? t('Hors ligne depuis {0}', duration(Math.max(0, state.now - sys.lastSeen))) : t('En attente de son agent')));
     }
-    const cell = (value, percent, title) => el('td', { title },
-      el('span', { class: 'sysvalue' }, value, percent === undefined ? null : meter(percent)));
     return line(
-      cell(num(s.cpu, 1) + ' %', s.cpu),
-      cell(num(s.ram, 1) + ' %', s.ram, t('{0} sur {1}', gib(s.ramUsed), gib(s.ramTotal))),
-      cell(num(s.disk, 1) + ' %', s.disk, t('{0} sur {1}', gib(s.diskUsed), gib(s.diskTotal))),
-      cell([s.load, s.load5, s.load15].map((v) => num(v, 2)).join('  '), undefined, t('Sur 1, 5 et 15 minutes')),
-      cell(s.netRx === null ? '—' : rate(s.netRx + s.netTx), undefined,
+      valueCell(num(s.cpu, 1) + ' %', s.cpu),
+      valueCell(num(s.ram, 1) + ' %', s.ram, t('{0} sur {1}', gib(s.ramUsed), gib(s.ramTotal))),
+      valueCell(num(s.disk, 1) + ' %', s.disk, t('{0} sur {1}', gib(s.diskUsed), gib(s.diskTotal))),
+      valueCell([s.load, s.load5, s.load15].map((v) => num(v, 2)).join('  '), undefined, t('Sur 1, 5 et 15 minutes')),
+      valueCell(s.netRx === null ? '—' : rate(s.netRx + s.netTx), undefined,
         s.netRx === null ? null : t('Reçu {0}, envoyé {1}', rate(s.netRx), rate(s.netTx))),
-      cell(s.temp === null ? '—' : num(s.temp, 0) + ' °C'),
-      cell(s.battery === null ? '—' : s.battery + ' %' + (s.onBattery ? ' ⚠' : ''), undefined,
+      valueCell(s.temp === null ? '—' : num(s.temp, 0) + ' °C'),
+      valueCell(s.battery === null ? '—' : s.battery + ' %' + (s.onBattery ? ' ⚠' : ''), undefined,
         s.battery === null ? null : s.onBattery ? t('Coupure de courant : sur batterie') : t('Sur secteur')),
-      cell(duration(s.uptime)));
+      valueCell(duration(s.uptime)));
   };
   return {
     node,
@@ -330,21 +356,19 @@ function gamesTable() {
   const title = el('h2', {});
   const node = el('section', {}, title, problem,
     el('div', { class: 'systems games' }, el('table', {}, el('thead', {}, head), body)));
-  const cell = (value, percent, title) => el('td', { title },
-    el('span', { class: 'sysvalue' }, value, percent === undefined ? null : meter(percent)));
-  const used = (value, limit) => cell(bytes(value), limit ? (100 * value) / limit : undefined,
+  const used = (value, limit) => valueCell(bytes(value), limit ? (100 * value) / limit : undefined,
     limit ? t('{0} sur {1}', bytes(value), bytes(limit)) : t('Sans limite'));
   const row = (g) => {
     const [label, tone] = GAME_STATES[g.state] || GAME_STATES.unknown;
     const live = g.measured && g.state !== 'offline';
     return el('tr', {},
       el('th', { scope: 'row', title: g.node }, g.link ? el('a', { href: g.link, target: '_blank', rel: 'noopener' }, g.name) : g.name),
-      cell([el('span', { class: 'dot-' + tone, 'aria-hidden': 'true' }), label]),
-      live ? cell(num(g.cpu, 1) + ' %', g.cpuLimit ? (100 * g.cpu) / g.cpuLimit : undefined,
-        g.cpuLimit ? t('Limite : {0} %', g.cpuLimit) : t('Sans limite')) : cell('—'),
-      live ? used(g.memory, g.memoryLimit) : cell('—'),
-      g.measured ? used(g.disk, g.diskLimit) : cell('—'),
-      cell(live && g.uptime ? duration(g.uptime) : '—'),
+      valueCell([el('span', { class: 'dot-' + tone, 'aria-hidden': 'true' }), label]),
+      live ? valueCell(num(g.cpu, 1) + ' %', g.cpuLimit ? (100 * g.cpu) / g.cpuLimit : undefined,
+        g.cpuLimit ? t('Limite : {0} %', g.cpuLimit) : t('Sans limite')) : valueCell('—'),
+      live ? used(g.memory, g.memoryLimit) : valueCell('—'),
+      g.measured ? used(g.disk, g.diskLimit) : valueCell('—'),
+      valueCell(live && g.uptime ? duration(g.uptime) : '—'),
       el('td', { class: 'address' }, g.address || '—'));
   };
   return {
@@ -418,15 +442,14 @@ function servicesPanel() {
     { key: 'net', label: t('Réseau'), value: (s) => (s.rx === null ? -1 : s.rx + s.tx) },
   ];
   let sort = 'mem', ascending = false;
-  let data = null, history = { t: [], list: [] }, historyAt = 0, busy = false;
+  let data = null, history = { t: [], list: [] }, historyAt = 0, busy = false, stale = false;
   let system = Number(sessionStorage.getItem('conso-systeme') || 0);
   const picker = el('select', { class: 'period', 'aria-label': t('Machine'), onchange: (e) => {
     system = Number(e.target.value);
     sessionStorage.setItem('conso-systeme', system);
-    historyAt = 0;
     mode = 'view';
     picked.clear();
-    load();
+    reload();
   } });
   const search = el('input', { type: 'search', class: 'filter search', placeholder: t('Chercher…'), 'aria-label': t('Chercher un service'), oninput: () => draw() });
   let mode = 'view';
@@ -441,8 +464,7 @@ function servicesPanel() {
     await save({ hide: { system, names: [...picked], hidden } });
     mode = 'view';
     picked.clear();
-    historyAt = 0;
-    await load();
+    await reload();
   };
   const pickerRow = el('div', { class: 'toolbar' }, picker, search, tools);
   const choose = () => {
@@ -501,12 +523,18 @@ function servicesPanel() {
     const rx = list.reduce((a, s) => a + (s.rx || 0), 0), tx = list.reduce((a, s) => a + (s.tx || 0), 0);
     const units = list.filter((s) => isUnit(s.name));
     const unitMem = units.reduce((a, s) => a + s.mem, 0);
-    const share = t('de {0}, soit {1} %', gib(data.ramTotal), num((100 * used) / (data.ramTotal || 1), 1));
+    const machine = state.systems.find((s) => s.id === system)?.sample;
+    const total = machine ? machine.ramUsed : used;
+    const inList = (value) => '\n' + t('Dans la liste : {0}', value);
+    const memory = [t('de {0}, soit {1} %', gib(data.ramTotal), num((100 * total) / (data.ramTotal || 1), 1)) + (machine ? inList(bytes(used)) : ''),
+      units.length ? t('Docker {0} · services {1}', bytes(used - unitMem), bytes(unitMem)) : null].filter(Boolean).join('\n');
+    const measured = machine && machine.netRx !== null;
+    const down = measured ? machine.netRx : rx, up = measured ? machine.netTx : tx;
     summary.replaceChildren(
-      stat(t('Services en marche'), String(list.length), units.length ? t('{0} conteneurs · {1} services', list.length - units.length, units.length) : t('conteneurs Docker')),
-      stat(t('Mémoire'), bytes(used), units.length ? share + '\n' + t('Docker {0} · services {1}', bytes(used - unitMem), bytes(unitMem)) : share),
-      stat('CPU', num(cpu, 1) + ' %', t('de toute la machine')),
-      stat(t('Réseau'), rate(rx + tx), `↓ ${rate(rx)}   ↑ ${rate(tx)}`));
+      stat(t('Services en marche'), String(list.length), units.length ? t('Conteneurs : {0} · services : {1}', list.length - units.length, units.length) : t('conteneurs Docker')),
+      stat(t('Mémoire utilisée'), bytes(total), memory),
+      stat('CPU', num(machine ? machine.cpu : cpu, 1) + ' %', t('de toute la machine') + (machine ? inList(num(cpu, 1) + ' %') : '')),
+      stat(t('Réseau'), rate(down + up), `↓ ${rate(down)}   ↑ ${rate(up)}` + (measured ? inList(rate(rx + tx)) : '')));
 
     const column = columns.find((c) => c.key === sort);
     const wanted = search.value.trim().toLowerCase();
@@ -519,8 +547,6 @@ function servicesPanel() {
     });
     const biggest = Math.max(1, ...listed.map((s) => s.mem));
     body.replaceChildren(...sorted.map((s) => {
-      const fill = el('span', {});
-      fill.style.width = (100 * s.mem) / biggest + '%';
       const past = history.list.find((c) => c.name === s.name);
       return el('tr', { title: t('{0} consomme {1} de {2}', shownName(s), bytes(s.mem), gib(data.ramTotal)) },
         el('th', { class: 'col-name', scope: 'row', title: s.label || isUnit(s.name) ? s.name : null },
@@ -534,7 +560,7 @@ function servicesPanel() {
           el('span', { class: 'tag' }, isUnit(s.name) ? t('service') : 'docker'),
           state.user ? el('button', { type: 'button', class: 'rename', title: t('Renommer'), 'aria-label': t('Renommer {0}', shownName(s)), onclick: () => aliasForm(s) }, '✎') : null),
         el('td', { class: 'col-cpu' }, s.cpu === null ? '—' : num(s.cpu, 1) + ' %'),
-        el('td', { class: 'col-mem' }, el('div', {}, el('span', {}, bytes(s.mem)), el('span', { class: 'bar' }, fill))),
+        el('td', { class: 'col-mem' }, el('div', {}, el('span', {}, bytes(s.mem)), meter((100 * s.mem) / biggest, 'bar'))),
         el('td', { class: 'col-net' }, s.rx === null ? el('span', { class: 'muted', title: isUnit(s.name) ? t('Le réseau n’est pas mesuré pour un service') : t('Partage le réseau de la machine ou n’en a pas') }, '—') : `↓ ${rate(s.rx)}   ↑ ${rate(s.tx)}`),
         el('td', { class: 'col-spark' }, sparkline(history.t, past?.mem)));
     }));
@@ -545,17 +571,26 @@ function servicesPanel() {
     choose();
     if (busy) return;
     busy = true;
-    try {
-      if (Date.now() - historyAt > 60000) {
-        history = (await api('GET', 'api/system/history?range=1h&system=' + system)).containers;
-        historyAt = Date.now();
+    do {
+      if (stale) historyAt = 0;
+      stale = false;
+      try {
+        if (Date.now() - historyAt > 60000) {
+          history = (await api('GET', 'api/system/history?range=1h&system=' + system)).containers;
+          historyAt = Date.now();
+        }
+        data = await api('GET', 'api/services?system=' + system);
+        draw();
+      } catch (err) {
+        summary.replaceChildren(el('p', { class: 'error' }, err.message));
       }
-      data = await api('GET', 'api/services?system=' + system);
-      draw();
-    } catch (err) {
-      summary.replaceChildren(el('p', { class: 'error' }, err.message));
-    }
+    } while (stale);
     busy = false;
+  }
+
+  function reload() {
+    stale = true;
+    return load();
   }
   return { node, load };
 }
@@ -589,7 +624,7 @@ function categoryForm(current) {
 
 function categorySection(name, cards, index, total) {
   const label = name || t('Services');
-  const tool = (text, aria, onclick, extra = '') => el('button', { type: 'button', class: 'btn icon-btn ' + extra, 'aria-label': aria, onclick }, text);
+  const tool = (text, aria, onclick, extra = '') => button(text, onclick, 'icon-btn ' + extra, aria);
   return el('section', {},
     el('div', { class: 'category-head' },
       el('h2', {}, label + (state.ui.hiddenGroups.includes(name) ? t(' (masqué)') : '')),
@@ -641,9 +676,9 @@ function homeView() {
         const byGroup = groupBy(state.cards);
         const names = state.categories.filter((name) => editing || (byGroup.has(name) && !ui.hiddenGroups.includes(name)));
         const toolbar = state.user ? el('div', { class: 'toolbar' },
-          el('button', { type: 'button', class: 'btn', onclick: () => { editing = !editing; view.update(); } }, editing ? t('Terminer') : t('Modifier l’accueil')),
-          editing ? el('button', { type: 'button', class: 'btn primary', onclick: () => cardForm() }, t('Ajouter une carte')) : null,
-          editing ? el('button', { type: 'button', class: 'btn', onclick: () => categoryForm() }, t('Ajouter une catégorie')) : null) : null;
+          button(editing ? t('Terminer') : t('Modifier l’accueil'), () => { editing = !editing; view.update(); }),
+          editing ? button(t('Ajouter une carte'), () => cardForm(), 'primary') : null,
+          editing ? button(t('Ajouter une catégorie'), () => categoryForm()) : null) : null;
         grid.replaceChildren(...[...names.map((name, i) => categorySection(name, byGroup.get(name) || [], i, names.length)), toolbar].filter(Boolean));
         if (!state.cards.length && !editing) grid.prepend(el('p', { class: 'empty' }, t('Aucune carte pour le moment.')));
       }
@@ -664,16 +699,51 @@ function monitorForm(m = null) {
   const hints = { http: 'https://exemple.fr', tcp: t('hôte:port'), ping: t('nom d’hôte ou adresse IP'), docker: t('nom du conteneur') };
   const target = input('target', v.target, { required: true, maxlength: 500 });
   const httpOnly = el('div', {}, field(t('Codes HTTP acceptés'), input('codes', v.codes), t('Exemple : 200-299,401')),
+    field(t('Adresse directe (facultatif)'), input('connect', v.connect, { maxlength: 200, placeholder: '100.64.0.2' }),
+      t('Vigie contacte cette adresse sans passer par le DNS, en gardant le nom du site. Derrière Cloudflare, la page est testée sans y compter comme visite.')),
     check('ignoreTls', t('Ne pas vérifier le certificat HTTPS'), v.ignoreTls));
-  const sync = (type) => { target.placeholder = hints[type]; httpOnly.hidden = type !== 'http'; };
+  const known = state.addresses || [];
+  const shortcuts = el('div', { class: 'shortcuts' }, el('small', {}, t('Raccourcis')), known.map((a) => button(`${a.name} · ${a.address}`, () => {
+    if (type.value === 'ping') target.value = a.address;
+    else {
+      const port = /:(\d+)\/?$/.exec(target.value)?.[1] || '443';
+      target.value = (a.address.includes(':') ? `[${a.address}]` : a.address) + ':' + port;
+    }
+  })));
+  const machines = state.systems.filter((s) => (s.id === 0 ? state.docker : s.docker) || s.id === v.system);
+  const names = el('datalist', { id: 'container-names' });
+  const machine = el('select', { name: 'system', onchange: () => listNames() },
+    machines.map((s) => el('option', { value: s.id, selected: s.id === (v.system || 0) }, s.name)));
+  const machineField = field(t('Machine'), machine);
+  const listNames = async () => {
+    try {
+      const found = await api('GET', 'api/containers?system=' + (machine.value || 0));
+      names.replaceChildren(...found.names.map((n) => el('option', { value: n })));
+    } catch {
+      names.replaceChildren();
+    }
+  };
+  const sync = (kind) => {
+    machineField.hidden = kind !== 'docker' || machines.length < 2;
+    if (kind === 'docker') {
+      target.setAttribute('list', 'container-names');
+      listNames();
+    } else target.removeAttribute('list');
+    target.placeholder = hints[kind];
+    httpOnly.hidden = kind !== 'http';
+    shortcuts.hidden = !known.length || (kind !== 'tcp' && kind !== 'ping');
+  };
   const type = el('select', { name: 'type', onchange: (e) => sync(e.target.value) },
-    Object.entries(TYPES).filter(([k]) => k !== 'docker' || state.docker || v.type === 'docker').map(([k, label]) => el('option', { value: k, selected: k === v.type }, label)));
+    Object.entries(TYPES).filter(([k]) => k !== 'docker' || machines.length || v.type === 'docker').map(([k, label]) => el('option', { value: k, selected: k === v.type }, label)));
   sync(v.type);
   const number = (name, min, max) => input(name, v[name], { type: 'number', min, max, required: true });
   form(m ? t('Modifier la sonde') : t('Ajouter une sonde'), [
     field(t('Nom'), input('name', v.name, { required: true, maxlength: 80 })),
     field(t('Type'), type),
+    machineField,
     field(t('Cible'), target),
+    names,
+    shortcuts,
     field(t('Groupe'), input('group', v.group, { list: 'monitor-groups', maxlength: 80 })),
     el('datalist', { id: 'monitor-groups' }, groups.map((g) => el('option', { value: g }))),
     el('div', { class: 'row' }, field(t('Intervalle (s)'), number('interval', 10, 86400)), field(t('Délai maximum (s)'), number('timeout', 1, 120))),
@@ -684,7 +754,7 @@ function monitorForm(m = null) {
   ], t('Enregistrer'), (f) => api(m ? 'PUT' : 'POST', m ? 'api/monitors/' + m.id : 'api/monitors', {
     name: f.name.value, type: f.type.value, target: f.target.value, group: f.group.value, pos: v.pos || 0,
     interval: +f.interval.value, timeout: +f.timeout.value, retries: +f.retries.value, retryInterval: +f.retryInterval.value,
-    codes: f.codes.value, ignoreTls: f.ignoreTls.checked, enabled: f.enabled.checked, alerts: f.alerts.checked,
+    codes: f.codes.value, connect: f.connect.value, system: +(machine.value || 0), ignoreTls: f.ignoreTls.checked, enabled: f.enabled.checked, alerts: f.alerts.checked,
   }));
 }
 
@@ -750,11 +820,19 @@ function monitorDetail(id) {
     actions.replaceChildren();
     if (!state.user) return;
     const current = () => state.monitors.find((x) => x.id === id);
+    const test = async () => {
+      await api('POST', `api/monitors/${id}/check`, {});
+      setTimeout(() => { refresh(true); load(); }, 1500);
+    };
+    const flip = () => {
+      const c = current();
+      return chain(api('PUT', 'api/monitors/' + id, { ...c, enabled: !c.enabled, beats: undefined }), () => refresh(true));
+    };
     actions.append(
-      el('button', { type: 'button', class: 'btn', onclick: async () => { await api('POST', `api/monitors/${id}/check`, {}); setTimeout(() => { refresh(true); load(); }, 1500); } }, t('Tester maintenant')),
-      el('button', { type: 'button', class: 'btn', onclick: () => monitorForm(current()) }, t('Modifier')),
-      el('button', { type: 'button', class: 'btn', onclick: async () => { const c = current(); await api('PUT', 'api/monitors/' + id, { ...c, enabled: !c.enabled, beats: undefined }); await refresh(true); } }, m.enabled ? t('Mettre en pause') : t('Reprendre')),
-      el('button', { type: 'button', class: 'btn danger', onclick: () => confirmDelete(t('la sonde « {0} »', current().name), () => api('DELETE', 'api/monitors/' + id)) }, t('Supprimer')));
+      button(t('Tester maintenant'), test),
+      button(t('Modifier'), () => monitorForm(current())),
+      button(m.enabled ? t('Mettre en pause') : t('Reprendre'), flip),
+      button(t('Supprimer'), () => confirmDelete(t('la sonde « {0} »', current().name), () => api('DELETE', 'api/monitors/' + id)), 'danger'));
   }
 
   return { id, node, load, update };
@@ -780,10 +858,10 @@ function monitorsView() {
   const services = servicesPanel();
   const head = el('div', { class: 'toolbar' });
   const list = el('div', {});
-  let detail = null, timer = null;
+  let detail = null;
   main.replaceChildren(el('h1', {}, t('Surveillance')), el('div', { class: 'toolbar' }, tabs), head, list, services.node);
 
-  function toggle(id) {
+  function openDetail(id) {
     detail = detail && detail.id === id ? null : monitorDetail(id);
     update();
     if (detail) detail.load();
@@ -791,27 +869,28 @@ function monitorsView() {
 
   function update() {
     const available = dockerSystems().length > 0;
-    const view = available ? tab : 'sondes';
+    const shown = available ? tab : 'sondes';
     tabs.parentElement.hidden = !available;
-    services.node.hidden = view !== 'conso';
-    head.hidden = list.hidden = view !== 'sondes';
-    if (view === 'conso') {
+    services.node.hidden = shown !== 'conso';
+    head.hidden = list.hidden = shown !== 'sondes';
+    if (shown === 'conso') {
       services.load();
       return;
     }
     const up = state.monitors.filter((m) => m.enabled && m.status === 'up').length;
     head.replaceChildren(el('span', { class: 'muted grow' }, t('{0} sondes, {1} en ligne', state.monitors.length, up)),
-      ...(state.user ? [el('button', { type: 'button', class: 'btn primary', onclick: () => monitorForm() }, t('Ajouter une sonde'))] : []));
+      ...(state.user ? [button(t('Ajouter une sonde'), () => monitorForm(), 'primary')] : []));
     const focused = document.activeElement?.dataset?.row;
+    const held = detail?.node.contains(document.activeElement) ? document.activeElement : null;
     const sections = [...groupBy(state.monitors)].map(([name, items]) => el('section', {}, el('h2', {}, name || t('Sans groupe')),
       el('div', { class: 'list' }, items.map((m) => {
         const open = detail && detail.id === m.id;
         const status = statusOf(m);
         const uptime = status.key === 'up' ? pct(m.uptime24h) : status.label;
-        const row = el('button', { type: 'button', class: 'monitor', 'aria-expanded': String(!!open), 'data-row': m.id, onclick: () => toggle(m.id) },
+        const row = el('button', { type: 'button', class: 'monitor', 'aria-expanded': String(!!open), 'data-row': m.id, onclick: () => openDetail(m.id) },
           el('span', { class: 'pill status-' + status.key, title: status.label + t(' · disponibilité sur 24 h') }, uptime),
           el('span', { class: 'monitor-name' }, el('strong', {}, m.name),
-            el('small', {}, TYPES[m.type], certSoon(m) ? el('span', { class: 'cert-soon' }, t(' · certificat : {0} j', Math.max(certDays(m), 0))) : null)),
+            el('small', {}, TYPES[m.type], m.system ? ' · ' + (state.systems.find((s) => s.id === m.system)?.name || '?') : null, certSoon(m) ? el('span', { class: 'cert-soon' }, t(' · certificat : {0} j', Math.max(certDays(m), 0))) : null)),
           beatsNode(m.beats),
           el('span', { class: 'latency' }, m.status === 'up' && m.fails === 0 ? m.lastMs + ' ms' : '—'));
         if (open) detail.update(m);
@@ -819,11 +898,11 @@ function monitorsView() {
       }))));
     list.replaceChildren(...sections);
     if (focused) list.querySelector(`[data-row="${focused}"]`)?.focus({ preventScroll: true });
+    held?.focus({ preventScroll: true });
     if (!state.monitors.length) list.append(el('p', { class: 'empty' }, t('Aucune sonde pour le moment.')));
   }
 
-  timer = setInterval(() => { if (detail && !document.hidden && tooltip.hidden) detail.load(); }, 60000);
-  return { update, close: () => clearInterval(timer) };
+  return { update, close: every(60000, () => detail?.load()) };
 }
 
 const PERIODS = [['1h', t('1 heure')], ['12h', t('12 heures')], ['24h', t('24 heures')], ['7j', t('7 jours')], ['30j', t('30 jours')], ['90j', t('90 jours')]];
@@ -898,12 +977,21 @@ function systemView() {
     }
   }
 
-  const timer = setInterval(() => { if (!document.hidden && tooltip.hidden) load(); }, 30000);
-  window.addEventListener('resize', draw);
+  let frame = 0;
+  const resize = () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(draw);
+  };
+  const stop = every(30000, load);
+  window.addEventListener('resize', resize);
   load();
   return {
     update: () => head.update(),
-    close: () => { clearInterval(timer); window.removeEventListener('resize', draw); },
+    close: () => {
+      stop();
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', resize);
+    },
   };
 }
 
@@ -912,7 +1000,6 @@ function drawSystem(data, cards) {
   const containers = { ...data.containers, list: data.containers.list.filter((c) => !isUnit(c.name)) };
   const percent = (v, axis) => num(v, !axis && v >= 10 ? 0 : 1) + ' %';
   const size = (v, axis) => (v === 0 ? '0' : v >= 2 ** 30 ? num(v / 2 ** 30, 1) + t(' Gio') : num(v / 2 ** 20, axis || v >= 10 * 2 ** 20 ? 0 : 1) + t(' Mio'));
-  const speed = (v) => rate(v);
   const plain = (v) => num(v, v >= 10 ? 0 : 1);
   const degrees = (v) => num(v, 0) + ' °C';
   const one = (card, list, options) => cards[card] && areaChart(cards[card].box, {
@@ -923,8 +1010,8 @@ function drawSystem(data, cards) {
   one('cpu', [['CPU', 'cpu', COLORS[0]]], { fmt: percent });
   one('mem', [[t('Utilisée'), 'mem', '#2fbf8b'], [t('Cache'), 'cache', '#1f6f55']], { fmt: size, max: totals.mem, stacked: true });
   one('disk', [[t('Occupé'), 'disk', COLORS[6]]], { fmt: size, max: totals.disk });
-  one('io', [[t('Écriture'), 'dwrite', COLORS[1]], [t('Lecture'), 'dread', COLORS[0]]], { fmt: speed, unit: 1000 });
-  one('net', [[t('Envoyé'), 'tx', COLORS[2]], [t('Reçu'), 'rx', COLORS[4]]], { fmt: speed, unit: 1000 });
+  one('io', [[t('Écriture'), 'dwrite', COLORS[1]], [t('Lecture'), 'dread', COLORS[0]]], { fmt: rate, unit: 1000 });
+  one('net', [[t('Envoyé'), 'tx', COLORS[2]], [t('Reçu'), 'rx', COLORS[4]]], { fmt: rate, unit: 1000 });
   one('load', [['1 min', 'load1', COLORS[0]], ['5 min', 'load5', COLORS[1]], ['15 min', 'load15', COLORS[2]]], { fmt: plain });
   one('temp', [[t('Température'), 'temp', COLORS[1]]], { fmt: degrees });
   one('swap', [['Swap', 'swap', COLORS[4]]], { fmt: size, max: totals.swap || null, unit: 2 ** 20 });
@@ -933,7 +1020,7 @@ function drawSystem(data, cards) {
   const average = (values) => values.reduce((a, v) => a + (v || 0), 0) / (values.length || 1);
   const ranked = containers.list.slice().sort((a, b) => average(b.mem) - average(a.mem));
   const colors = new Map(ranked.slice(0, 7).map((c, i) => [c.name, COLORS[i]]));
-  for (const [card, key, fmt, unit] of [['ccpu', 'cpu', percent, 1], ['cmem', 'mem', size, 2 ** 20], ['cnet', 'net', speed, 1000]]) {
+  for (const [card, key, fmt, unit] of [['ccpu', 'cpu', percent, 1], ['cmem', 'mem', size, 2 ** 20], ['cnet', 'net', rate, 1000]]) {
     if (!cards[card]) continue;
     const wanted = cards[card].filter.value.trim().toLowerCase();
     let series;
@@ -946,7 +1033,7 @@ function drawSystem(data, cards) {
       if (rest.length) {
         series.push({
           name: t('Autres ({0})', rest.length), color: OTHER,
-          values: containers.t.map((t, i) => (rest.every((c) => c[key][i] === null) ? null : rest.reduce((a, c) => a + (c[key][i] || 0), 0))),
+          values: containers.t.map((_, i) => (rest.every((c) => c[key][i] === null) ? null : rest.reduce((a, c) => a + (c[key][i] || 0), 0))),
         });
       }
     }
@@ -968,8 +1055,7 @@ function journalView() {
     }
   };
   load();
-  const timer = setInterval(() => { if (!document.hidden) load(); }, 30000);
-  return { update() {}, close: () => clearInterval(timer) };
+  return { update() {}, close: every(30000, load) };
 }
 
 function applyUI() {
@@ -981,12 +1067,7 @@ function applyUI() {
   else root.removeProperty('--background');
 }
 
-async function sendBackground(file) {
-  const res = await fetch('api/settings/background', { method: 'POST', headers: { 'X-Vigie': '1', 'X-Lang': LANG }, body: file });
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || t('Erreur {0}', res.status));
-}
-
-function settingsPanel(title, ...content) {
+function settingsPanel(title) {
   const message = el('p', { role: 'status', class: 'muted message' });
   const run = async (action, done = t('Enregistré.')) => {
     message.textContent = '…';
@@ -1016,11 +1097,15 @@ function appearancePanel(ui, rerender) {
   const host = input('host', ui.host, { maxlength: 40 });
   const file = el('input', {
     type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml',
-    onchange: () => file.files[0] && panel.run(async () => { await sendBackground(file.files[0]); await rerender(); }, t('Fond changé.')),
+    onchange: () => {
+      const [picture] = file.files;
+      file.value = '';
+      if (picture) panel.run(() => chain(api('POST', 'api/settings/background', picture), rerender), t('Fond changé.'));
+    },
   });
   panel.add(
     el('div', { class: 'row' }, field(t('Titre'), title), field(t('Nom de la machine'), host)),
-    el('div', { class: 'toolbar' }, el('button', { type: 'button', class: 'btn primary', onclick: () => panel.run(() => save({ title: title.value, host: host.value })) }, t('Enregistrer les noms'))),
+    el('div', { class: 'toolbar' }, button(t('Enregistrer les noms'), () => panel.run(() => save({ title: title.value, host: host.value })), 'primary')),
     field(t('Langue de cette installation'), el('select', {
       onchange: (e) => panel.run(async () => {
         await save({ language: e.target.value });
@@ -1029,10 +1114,8 @@ function appearancePanel(ui, rerender) {
     }, el('option', { value: 'fr', selected: ui.language === 'fr' }, 'Français'), el('option', { value: 'en', selected: ui.language === 'en' }, 'English')),
     t('Utilisée pour les alertes, les messages des sondes et par défaut à l’écran.')),
     field(t('Fond d’écran'), file, t('PNG, JPEG, WebP, GIF ou SVG, 8 Mo au maximum.')),
-    ui.background ? el('div', { class: 'toolbar' }, el('button', {
-      type: 'button', class: 'btn',
-      onclick: () => panel.run(async () => { await api('DELETE', 'api/settings/background'); await rerender(); }, t('Fond d’origine rétabli.')),
-    }, t('Revenir au fond d’origine'))) : null);
+    ui.background ? el('div', { class: 'toolbar' }, button(t('Revenir au fond d’origine'),
+      () => panel.run(() => chain(api('DELETE', 'api/settings/background'), rerender), t('Fond d’origine rétabli.')))) : null);
   return panel.node;
 }
 
@@ -1063,7 +1146,7 @@ function containersPanel(settings, rerender) {
     choices([
       toggle(t('Afficher les conteneurs Docker'), settings.showDocker, (on) => panel.run(() => save({ showDocker: on }))),
       toggle(t('Afficher les services'), settings.showServices, (on) => panel.run(() => save({ showServices: on }))),
-      toggle(t('Afficher aussi les services système'), settings.systemServices, (on) => panel.run(async () => { await save({ systemServices: on }); await rerender(); })),
+      toggle(t('Afficher aussi les services système'), settings.systemServices, (on) => panel.run(() => chain(save({ systemServices: on }), rerender))),
     ]),
     ...settings.machines.filter((m) => m.items.length).flatMap((m) => [
       el('h4', {}, m.name),
@@ -1128,8 +1211,6 @@ function channelForm(rerender) {
 const item = (title, detail, ...actions) => el('div', { class: 'item' },
   el('div', { class: 'item-name' }, el('strong', {}, title), el('small', {}, detail)), el('div', { class: 'item-actions' }, actions));
 
-const button = (text, onclick, extra = '') => el('button', { type: 'button', class: 'btn ' + extra, onclick }, text);
-
 const RULES = [
   { key: 'battery', title: t('Coupure de courant'), detail: t('Une machine portable passe sur batterie') },
   { key: 'disk', title: t('Disque presque plein'), detail: t('Au-delà du seuil pendant 2 minutes'), number: 'diskPct', unit: '%', min: 50, max: 99 },
@@ -1163,10 +1244,9 @@ function routesPanel(settings, rerender) {
     return item(name, chosen.length ? detail : [detail, t('par défaut : {0}', fallback)].filter(Boolean).join(' · '),
       channels.map((c) => el('button', {
         type: 'button', class: 'btn chip', 'aria-pressed': String(chosen.includes(c.id)),
-        onclick: () => panel.run(async () => {
+        onclick: () => panel.run(() => {
           const next = chosen.includes(c.id) ? chosen.filter((id) => id !== c.id) : [...chosen, c.id];
-          await api('PUT', 'api/routes', { source, channels: next });
-          await rerender();
+          return chain(api('PUT', 'api/routes', { source, channels: next }), rerender);
         }),
       }, c.name)));
   };
@@ -1325,14 +1405,14 @@ function alertsPanel(settings, rerender) {
     toggle(t('Envoyer les alertes'), settings.alertsEnabled, (on) => panel.run(() => save({ alertsEnabled: on }))),
     el('div', { class: 'toolbar' }, el('span', { class: 'muted grow' },
       settings.mutedUntil ? t('Alertes en pause jusqu’à {0}', dateTime(settings.mutedUntil)) : t('Pause pendant une maintenance')),
-    ...[[60, t('1 h')], [480, t('8 h')], [1440, t('24 h')]].map(([minutes, label]) => button(label, () => panel.run(async () => { await save({ muteMinutes: minutes }); await rerender(); }))),
-    settings.mutedUntil ? button(t('Reprendre'), () => panel.run(async () => { await save({ muteMinutes: 0 }); await rerender(); }), 'primary') : null),
+    ...[[60, t('1 h')], [480, t('8 h')], [1440, t('24 h')]].map(([minutes, label]) => button(label, () => panel.run(() => chain(save({ muteMinutes: minutes }), rerender)))),
+    settings.mutedUntil ? button(t('Reprendre'), () => panel.run(() => chain(save({ muteMinutes: 0 }), rerender)), 'primary') : null),
     ...settings.channels.map((c) => item(c.name, [CHANNELS[c.type]?.label || c.type, c.hint].filter(Boolean).join(' · '),
       toggle(t('Actif'), c.enabled, (on) => panel.run(() => api('PUT', 'api/channels/' + c.id, { enabled: on }))),
-      toggle(t('Par défaut'), c.default, (on) => panel.run(async () => { await api('PUT', 'api/channels/' + c.id, { default: on }); await rerender(); })),
+      toggle(t('Par défaut'), c.default, (on) => panel.run(() => chain(api('PUT', 'api/channels/' + c.id, { default: on }), rerender))),
       c.type === 'discord' ? button(t('Personnaliser'), () => styleForm(c, rerender)) : null,
       button(t('Tester'), () => panel.run(() => api('POST', `api/channels/${c.id}/test`, {}), t('Message de test envoyé.'))),
-      button(t('Supprimer'), () => confirmDelete(t('« {0} »', c.name), async () => { await api('DELETE', 'api/channels/' + c.id); await rerender(); },
+      button(t('Supprimer'), () => confirmDelete(t('« {0} »', c.name), () => chain(api('DELETE', 'api/channels/' + c.id), rerender),
         t('Vigie n’enverra plus rien par ce moyen.')), 'danger'))),
     settings.channels.length ? null : el('p', { class: 'muted' }, t('Aucun moyen d’alerte : ajoute Discord, Telegram, un e-mail, ntfy ou un webhook.')),
     el('div', { class: 'toolbar' }, button(t('Ajouter un moyen d’alerte'), () => channelForm(rerender), 'primary')),
@@ -1394,7 +1474,7 @@ function systemsPanel(rerender) {
   panel.add(
     ...state.systems.filter((s) => s.id !== 0).map((s) => item(s.name,
       [s.online ? t('En ligne') : s.lastSeen ? t('Hors ligne') : t('En attente de son agent'), s.pull ? t('interrogé par Vigie') : t('envoie ses mesures')].join(' · '),
-      toggle(t('Conteneurs'), s.follow, (on) => panel.run(async () => { await api('PUT', 'api/systems/' + s.id, { docker: on }); await rerender(); })),
+      toggle(t('Conteneurs'), s.follow, (on) => panel.run(() => chain(api('PUT', 'api/systems/' + s.id, { docker: on }), rerender))),
       button(t('Renommer'), () => rename(s)),
       button(t('Supprimer'), () => confirmDelete(t('le système « {0} »', s.name), async () => { await api('DELETE', 'api/systems/' + s.id); await refresh(true); await rerender(); }), 'danger'))),
     el('p', { class: 'muted' }, t('Ajoute d’autres machines à l’accueil : un petit agent donne leurs mesures à Vigie. L’installation de l’agent propose aussi de suivre leurs conteneurs.')),
@@ -1422,28 +1502,20 @@ function panelForm(current, rerender) {
 
 function pterodactylPanel({ home, panels }, rerender) {
   const panel = settingsPanel('Pterodactyl');
-  const change = (p, values) => panel.run(async () => {
-    await api('PUT', 'api/panels/' + p.id, values);
-    await rerender();
-  });
+  const change = (p, values) => panel.run(() => chain(api('PUT', 'api/panels/' + p.id, values), rerender));
   panel.add(
     el('p', { class: 'muted' }, t('Affiche tes serveurs de jeu sur l’accueil et prévient quand l’un d’eux s’arrête.')),
     ...panels.map((p) => item(p.name, [p.url, p.error || t('Serveurs trouvés : {0}', p.servers.length)].join(' · '),
       toggle(t('Tous les serveurs (admin)'), p.all, (on) => change(p, { all: on })),
       button(t('Modifier'), () => panelForm(p, rerender)),
-      button(t('Supprimer'), () => confirmDelete(t('le panel « {0} »', p.name), async () => {
-        await api('DELETE', 'api/panels/' + p.id);
-        await rerender();
-      }, t('La clé est effacée de Vigie. Rien ne change dans ton panel.')), 'danger'))),
+      button(t('Supprimer'), () => confirmDelete(t('le panel « {0} »', p.name), () => chain(api('DELETE', 'api/panels/' + p.id), rerender),
+        t('La clé est effacée de Vigie. Rien ne change dans ton panel.')), 'danger'))),
     panels.length ? choices(toggle(t('Afficher sur l’accueil'), home, (on) => panel.run(() => save({ gamesHome: on })))) : null,
     el('div', { class: 'toolbar' }, button(t('Ajouter un panel'), () => panelForm(null, rerender), 'primary')));
   return panel.node;
 }
 
-async function installUpdate() {
-  await api('POST', 'api/update', {});
-  await refresh(true);
-}
+const installUpdate = () => chain(api('POST', 'api/update', {}), () => refresh(true));
 
 function updatesPanel(update, rerender) {
   const panel = settingsPanel(t('Mises à jour'));
@@ -1452,18 +1524,18 @@ function updatesPanel(update, rerender) {
     el('p', {}, t('Version installée : {0}', update.current)),
     el('p', { class: 'muted' }, update.latest ? t('Dernière version publiée : {0}', update.latest) + ' · ' + checked : checked),
     choices([
-      toggle(t('Chercher les mises à jour'), update.check, (on) => panel.run(async () => { await save({ updateCheck: on }); await rerender(); })),
+      toggle(t('Chercher les mises à jour'), update.check, (on) => panel.run(() => chain(save({ updateCheck: on }), rerender))),
       update.updater || update.auto
-        ? toggle(t('Installer automatiquement'), update.auto, (on) => panel.run(async () => { await save({ updateAuto: on }); await rerender(); }))
+        ? toggle(t('Installer automatiquement'), update.auto, (on) => panel.run(() => chain(save({ updateAuto: on }), rerender)))
         : null,
     ].filter(Boolean)),
     update.updater || update.auto
       ? el('p', { class: 'muted' }, t('Avec l’installation automatique, Vigie installe sans rien demander tout ce qui est publié sur son dépôt, puis redémarre.'))
       : null,
     el('div', { class: 'toolbar' },
-      button(t('Vérifier maintenant'), () => panel.run(async () => { await api('POST', 'api/update/check', {}); await rerender(); })),
+      button(t('Vérifier maintenant'), () => panel.run(() => chain(api('POST', 'api/update/check', {}), rerender))),
       update.available && update.updater && update.state !== 'running'
-        ? button(t('Mettre à jour vers {0}', update.latest), () => panel.run(async () => { await installUpdate(); await rerender(); }, t('Mise à jour lancée.')), 'primary')
+        ? button(t('Mettre à jour vers {0}', update.latest), () => panel.run(() => chain(installUpdate(), rerender), t('Mise à jour lancée.')), 'primary')
         : null),
     update.available && !update.updater ? el('p', {}, t('Pour mettre à jour, dans le dossier de Vigie sur ton serveur :')) : null,
     update.available && !update.updater ? el('pre', {}, 'git pull\nsh install.sh') : null,
@@ -1474,18 +1546,20 @@ function updatesPanel(update, rerender) {
   return panel.node;
 }
 
+let shownMute = 0;
+
 function showMuted(until) {
   const box = $('#muted');
   box.hidden = !until;
-  if (!until) return;
-  box.replaceChildren(el('span', {}, t('Alertes en pause jusqu’à {0}', dateTime(until))),
-    button(t('Reprendre'), async () => {
-      await save({ muteMinutes: 0 });
-      await refresh(true);
-    }, 'primary'));
+  if (until === shownMute) return;
+  shownMute = until;
+  if (until) {
+    box.replaceChildren(el('span', {}, t('Alertes en pause jusqu’à {0}', dateTime(until))),
+      button(t('Reprendre'), () => chain(save({ muteMinutes: 0 }), () => refresh(true)), 'primary'));
+  }
 }
 
-let runningVersion = null;
+let runningVersion = null, shownUpdate = '';
 
 function showUpdate(update) {
   const box = $('#update');
@@ -1495,6 +1569,9 @@ function showUpdate(update) {
   }
   box.hidden = !update || (!update.available && update.state !== 'running');
   if (box.hidden) return;
+  const signature = JSON.stringify([update.state, update.latest, update.updater, update.page]);
+  if (signature === shownUpdate) return;
+  shownUpdate = signature;
   if (update.state === 'running') {
     box.replaceChildren(el('span', {}, t('Mise à jour en cours, Vigie va redémarrer…')));
     return;
@@ -1503,12 +1580,12 @@ function showUpdate(update) {
     el('span', {}, update.state === 'failed' ? t('La mise à jour vers {0} a échoué.', update.latest) : t('Vigie {0} est disponible.', update.latest)),
     el('a', { href: update.page + '/tag/v' + update.latest, target: '_blank', rel: 'noopener' }, t('Voir les nouveautés')),
     update.updater
-      ? button(t('Mettre à jour'), async (e) => {
-        e.target.disabled = true;
+      ? button(t('Mettre à jour'), async ({ currentTarget: control }) => {
+        control.disabled = true;
         try {
           await installUpdate();
         } catch (err) {
-          e.target.textContent = err.message;
+          control.textContent = err.message;
         }
       }, 'primary')
       : el('a', { href: '#/reglages' }, t('Comment faire')));
@@ -1547,9 +1624,8 @@ function settingsView() {
 
   async function render() {
     if (!state.user) {
-      const label = state.hasUser ? t('Se connecter') : t('Créer le compte');
       box.replaceChildren(el('section', { class: 'panel' }, el('p', {}, t('Connecte-toi pour changer les réglages.')),
-        el('button', { type: 'button', class: 'btn primary', onclick: loginDialog }, label)));
+        button(accountLabel(), loginDialog, 'primary')));
       return;
     }
     const settings = await api('GET', 'api/settings');
@@ -1582,7 +1658,7 @@ const ROUTES = { '#/': homeView, '#/surveillance': monitorsView, '#/systeme': sy
 function lockScreen() {
   return el('section', { class: 'panel lock' }, el('h1', {}, state.ui.title),
     el('p', {}, t('Connecte-toi pour voir ce tableau de bord.')),
-    state.hasUser ? button(t('Se connecter'), loginDialog, 'primary') : button(t('Créer le compte'), setupDialog, 'primary'));
+    button(accountLabel(), loginDialog, 'primary'));
 }
 
 function route() {
@@ -1595,14 +1671,19 @@ function route() {
   view.update();
 }
 
+let asked = 0, applied = 0;
+
 async function refresh(force) {
   if (!force && document.hidden) return;
+  const mine = ++asked;
   try {
     const next = await api('GET', 'api/state');
+    if (mine < applied) return;
+    applied = mine;
     const previous = state;
     state = next;
     $('#offline').hidden = true;
-    $('#account').textContent = state.user || (state.hasUser ? t('Se connecter') : t('Créer le compte'));
+    $('#account').textContent = state.user || accountLabel();
     applyUI();
     showUpdate(state.update);
     showMuted(state.mutedUntil);

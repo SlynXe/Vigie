@@ -27,7 +27,7 @@ func categoriesOf(saved []string, cards []Card) []string {
 
 func categoryName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || utf8.RuneCountInString(name) > 80 || len(name) > 80 {
+	if name == "" || utf8.RuneCountInString(name) > 80 {
 		return "", errors.New("il faut un nom de catégorie (80 caractères au maximum)")
 	}
 	return name, nil

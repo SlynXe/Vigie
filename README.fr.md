@@ -99,6 +99,16 @@ Une fois connecté, tout se règle dans l'interface :
 - les conteneurs affichés ou masqués ;
 - ton mot de passe.
 
+## Surveiller sans charger la page
+
+Une sonde HTTP charge la page, donc tes statistiques (et celles d'un CDN) la comptent. Pour l'éviter, utilise une sonde **Port TCP** ou **Ping** sur l'adresse du serveur lui-même : le formulaire propose un raccourci pour chaque machine où tourne Vigie ou son agent. Une telle sonde dit que le serveur répond, pas que chaque site fonctionne.
+
+Une sonde **Conteneur Docker** peut surveiller un conteneur d'une autre machine : choisis la machine, puis le conteneur. Son agent doit être à jour et autorisé à lire Docker.
+
+## Sites derrière Cloudflare
+
+Une sonde HTTP peut recevoir une **adresse directe** (l'adresse VPN de ton serveur par exemple) : Vigie y va tout droit, en gardant le nom du site et en vérifiant le certificat, et Cloudflare ne la voit plus. Tes propres statistiques comptent toujours la page : fais ignorer l'agent `Vigie` par ton site, ou utilise une sonde TCP. Une telle sonde ne remarque plus une panne de Cloudflare ou du DNS.
+
 ## Au quotidien
 
 - **Des noms au lieu des identifiants** : renomme n'importe quel conteneur avec le bouton ✎ dans Consommation. Les serveurs d'un panel Pterodactyl connecté sont nommés tout seuls.

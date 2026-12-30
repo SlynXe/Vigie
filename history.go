@@ -30,13 +30,20 @@ func averages(fields []string) string {
 	return strings.Join(out, ",")
 }
 
-func hostTable(system int64, hourly bool) (table, filter string) {
-	table = "host"
+func seriesTable(base string, system int64, hourly bool) (table, filter string) {
+	table = base
 	if system != 0 {
-		table, filter = "agent_host", " AND system="+strconv.FormatInt(system, 10)
+		table, filter = "agent_"+base, " AND system="+strconv.FormatInt(system, 10)
 	}
 	if hourly {
 		table += "_hourly"
+	}
+	return
+}
+
+func seriesKey(system int64) (column, value string) {
+	if system != 0 {
+		column, value = "system,", strconv.FormatInt(system, 10)+","
 	}
 	return
 }
@@ -46,12 +53,9 @@ func (s *Store) AddHost(system, ts int64, values []*float64) error {
 		return fmt.Errorf("%d mesures au lieu de %d", len(values), len(hostFields))
 	}
 	cols := strings.Join(hostFields, ",")
-	raw, filter := hostTable(system, false)
-	hourly, _ := hostTable(system, true)
-	key, keyValue := "", ""
-	if system != 0 {
-		key, keyValue = "system,", strconv.FormatInt(system, 10)+","
-	}
+	raw, filter := seriesTable("host", system, false)
+	hourly, _ := seriesTable("host", system, true)
+	key, keyValue := seriesKey(system)
 	args := []any{ts}
 	for _, v := range values {
 		args = append(args, v)
@@ -65,24 +69,10 @@ func (s *Store) AddHost(system, ts int64, values []*float64) error {
 	return err
 }
 
-func ctrTable(system int64, hourly bool) (table, filter string) {
-	table = "ctr"
-	if system != 0 {
-		table, filter = "agent_ctr", " AND system="+strconv.FormatInt(system, 10)
-	}
-	if hourly {
-		table += "_hourly"
-	}
-	return
-}
-
 func (s *Store) AddContainers(system, ts int64, list []ServiceUsage) error {
-	raw, filter := ctrTable(system, false)
-	hourly, _ := ctrTable(system, true)
-	key, value := "", ""
-	if system != 0 {
-		key, value = "system,", strconv.FormatInt(system, 10)+","
-	}
+	raw, filter := seriesTable("ctr", system, false)
+	hourly, _ := seriesTable("ctr", system, true)
+	key, value := seriesKey(system)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -107,7 +97,7 @@ type HostHistory struct {
 }
 
 func (s *Store) HostHistory(system int64, r Range, now time.Time) (HostHistory, error) {
-	table, filter := hostTable(system, r.Hourly)
+	table, filter := seriesTable("host", system, r.Hourly)
 	h := HostHistory{T: []int64{}, V: map[string][]*float64{}}
 	for _, f := range hostFields {
 		h.V[f] = []*float64{}
@@ -151,13 +141,19 @@ type ContainerSeries struct {
 	Net   []*float64 `json:"net"`
 }
 
+func (c *ContainerSeries) pad(n int) {
+	for len(c.CPU) < n {
+		c.CPU, c.Mem, c.Net = append(c.CPU, nil), append(c.Mem, nil), append(c.Net, nil)
+	}
+}
+
 type ContainerHistory struct {
 	T    []int64            `json:"t"`
 	List []*ContainerSeries `json:"list"`
 }
 
 func (s *Store) ContainerHistory(system int64, r Range, now time.Time) (ContainerHistory, error) {
-	table, filter := ctrTable(system, r.Hourly)
+	table, filter := seriesTable("ctr", system, r.Hourly)
 	h := ContainerHistory{T: []int64{}, List: []*ContainerSeries{}}
 	rows, err := s.db.Query("SELECT (ts/?1)*?1 AS b,name,AVG(cpu),AVG(mem),AVG(COALESCE(rx,0)+COALESCE(tx,0)) FROM "+table+
 		" WHERE ts>=?2"+filter+" GROUP BY b,name ORDER BY b,name", r.Step, now.Add(-r.Span).Unix())
@@ -182,15 +178,11 @@ func (s *Store) ContainerHistory(system int64, r Range, now time.Time) (Containe
 			byName[name] = c
 			h.List = append(h.List, c)
 		}
-		for len(c.CPU) < len(h.T)-1 {
-			c.CPU, c.Mem, c.Net = append(c.CPU, nil), append(c.Mem, nil), append(c.Net, nil)
-		}
+		c.pad(len(h.T) - 1)
 		c.CPU, c.Mem, c.Net = append(c.CPU, nullable(cpu)), append(c.Mem, nullable(mem)), append(c.Net, nullable(net))
 	}
 	for _, c := range h.List {
-		for len(c.CPU) < len(h.T) {
-			c.CPU, c.Mem, c.Net = append(c.CPU, nil), append(c.Mem, nil), append(c.Net, nil)
-		}
+		c.pad(len(h.T))
 	}
 	return h, rows.Err()
 }

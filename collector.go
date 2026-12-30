@@ -59,11 +59,6 @@ func loadSnapshot(path string, now time.Time) (snapshot, bool) {
 	return s, true
 }
 
-func readSnapshot(path string, now time.Time) []ServiceUsage {
-	s, _ := loadSnapshot(path, now)
-	return s.Containers
-}
-
 func containerStates(ctx context.Context) ([]containerState, error) {
 	var found []struct {
 		ID    string   `json:"Id"`

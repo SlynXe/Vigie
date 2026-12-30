@@ -184,14 +184,21 @@ func recent(path string, limit time.Duration) bool {
 }
 
 func tail(path string, limit int) string {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
-	if len(data) > limit {
-		data = data[len(data)-limit:]
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return ""
 	}
-	return strings.ToValidUTF8(string(data), "")
+	data := make([]byte, min(info.Size(), int64(limit)))
+	n, err := f.ReadAt(data, info.Size()-int64(len(data)))
+	if err != nil && err != io.EOF {
+		return ""
+	}
+	return strings.ToValidUTF8(string(data[:n]), "")
 }
 
 func (s *Server) updateView() updateView {

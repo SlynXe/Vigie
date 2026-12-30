@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -34,6 +35,7 @@ func sayIn(lang, format string, args ...any) string {
 	if len(args) == 0 {
 		return format
 	}
+	args = slices.Clone(args)
 	for i, a := range args {
 		if err, ok := a.(error); ok {
 			args[i] = translate(lang, err)
@@ -192,7 +194,7 @@ var english = map[string]string{
 	"base Sun-Panel illisible : %w": "unreadable Sun-Panel database: %w", "carte importée : %s\n": "card imported: %s\n", "%d carte(s) importée(s)\n": "%d card(s) imported\n",
 	"secret illisible : la clé de chiffrement a changé, saisis-le à nouveau": "unreadable secret: the encryption key changed, enter it again",
 	"clé de chiffrement illisible : %s":                                      "unreadable encryption key: %s", "VIGIE_KEY est trop courte (%d caractères au moins)": "VIGIE_KEY is too short (at least %d characters)",
-	"chiffrement de la base : %w": "database encryption: %w", "reprise des lignes masquées : %w": "migrating hidden lines: %w", "compactage de la base impossible : %v": "cannot compact the database: %v",
+	"chiffrement de la base : %w": "database encryption: %w", "reprise des lignes masquées : %w": "migrating hidden lines: %w", "adresse directe invalide (adresse ou adresse:port)": "invalid direct address (address or address:port)", "adresse de la machine : %v": "machine address: %v", "Machine introuvable": "Machine not found", "La machine ne répond plus": "The machine no longer answers", "L'agent de cette machine n'envoie pas l'état des conteneurs : mets-le à jour et active Docker": "The agent of this machine does not send container states: update it and enable Docker", "compactage de la base impossible : %v": "cannot compact the database: %v",
 	"%d secret(s) illisible(s) : remets la clé d'origine (VIGIE_KEY ou secret.key) ou saisis-les à nouveau": "%d unreadable secret(s): restore the original key (VIGIE_KEY or secret.key) or enter them again",
 	"illisible : supprime-le et ajoute-le à nouveau":                                                        "unreadable: delete it and add it again",
 	"certificat illisible : %w": "unreadable certificate: %w", "HTTPS arrêté : %v": "HTTPS stopped: %v", "HTTPS ouvert sur %s": "HTTPS open on %s",

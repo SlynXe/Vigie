@@ -190,8 +190,10 @@ type delivery struct {
 func (s *Store) pendingDeliveries() ([]delivery, error) {
 	rows, err := s.db.Query(`SELECT e.id,e.name,e.type,e.target,e.ts,e.status,e.message,e.duration,
 		c.id,c.name,c.type,c.config,c.enabled,c.style,d.attempts
-		FROM deliveries d JOIN events e ON e.id=d.event_id JOIN channels c ON c.id=d.channel_id
-		WHERE d.status='pending' ORDER BY e.id, c.id LIMIT 60`)
+		FROM (SELECT event_id,channel_id,attempts,ROW_NUMBER() OVER (PARTITION BY channel_id ORDER BY event_id) AS n
+			FROM deliveries WHERE status='pending') d
+		JOIN events e ON e.id=d.event_id JOIN channels c ON c.id=d.channel_id
+		WHERE d.n<=20 ORDER BY e.id, c.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -230,10 +232,7 @@ type Notifier struct {
 }
 
 func NewNotifier(st *Store) *Notifier {
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	return &Notifier{st: st, client: client, kick: make(chan struct{}, 1)}
+	return &Notifier{st: st, client: noRedirectClient(15 * time.Second), kick: make(chan struct{}, 1)}
 }
 
 func (n *Notifier) Wake() {

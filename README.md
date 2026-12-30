@@ -89,6 +89,16 @@ With the button enabled, **Settings → Updates** also offers **Install automati
 
 Once signed in, everything is set in the interface: cards, their categories and monitors; title, machine name, background and language; what shows on the home page; other systems to monitor; alert channels; shown or hidden containers; your password. The **FR / EN** button at the top changes the language on your own screen.
 
+## Probing without loading the page
+
+An HTTP monitor loads the page, so your statistics (and those of a CDN) count it. To avoid that, use a **TCP port** or **Ping** monitor on the server's own address: the form offers a shortcut for every machine running Vigie or its agent. Such a monitor tells the server answers, not that each site works.
+
+A **Docker container** monitor can watch a container of another machine: choose the machine, then the container. Its agent must be up to date and allowed to read Docker.
+
+## Sites behind Cloudflare
+
+An HTTP monitor can be given a **direct address** (your server's VPN address for instance): Vigie goes straight there, keeping the site name and checking the certificate, so Cloudflare no longer sees it. Your own statistics still count the page: ignore the `Vigie` user agent in your site, or use a TCP monitor. Such a monitor no longer notices an outage of Cloudflare or of DNS.
+
 ## Everyday comforts
 
 - **Names instead of identifiers**: rename any container with the ✎ button in Consumption. Servers of a connected Pterodactyl panel are named automatically.

@@ -8,11 +8,18 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 )
 
 var carrierGrade = netip.MustParsePrefix("100.64.0.0/10")
 
 var localSuffixes = []string{".localhost", ".local", ".lan", ".home", ".home.arpa", ".internal", ".ts.net"}
+
+func noRedirectClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+}
 
 func privateAddress(a netip.Addr) bool {
 	a = a.Unmap().WithZone("")

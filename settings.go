@@ -166,8 +166,12 @@ func (s *Server) backgroundFile() string { return filepath.Join(s.dataDir, "fond
 
 func (s *Server) getBackground(w http.ResponseWriter, r *http.Request) {
 	kind := s.st.Setting("background_type", "")
+	if kind == "" {
+		http.NotFound(w, r)
+		return
+	}
 	f, err := os.Open(s.backgroundFile())
-	if kind == "" || err != nil {
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -271,10 +275,6 @@ func (s *Server) choicesFor(system int64, names []string, running map[string]boo
 func (s *Server) containers(ctx context.Context) []containerChoice {
 	running := map[string]bool{}
 	var names []string
-	var found []struct {
-		Names []string `json:"Names"`
-		State string   `json:"State"`
-	}
 	if dockerSnapshot != "" {
 		snap, _ := loadSnapshot(dockerSnapshot, time.Now())
 		for _, c := range snap.States {
@@ -284,13 +284,10 @@ func (s *Server) containers(ctx context.Context) []containerChoice {
 		if len(names) == 0 {
 			names, _ = s.st.ContainerNames()
 		}
-	} else if dockerAvailable() && dockerGet(ctx, "/containers/json?all=true", &found) == nil {
-		for _, c := range found {
-			if len(c.Names) > 0 {
-				n := strings.TrimPrefix(c.Names[0], "/")
-				names = append(names, n)
-				running[n] = c.State == "running"
-			}
+	} else if found, err := dockerContainers(ctx); err == nil {
+		for name, up := range found {
+			names = append(names, name)
+			running[name] = up
 		}
 	} else {
 		names, _ = s.st.ContainerNames()
@@ -332,17 +329,17 @@ func (s *Server) machines(ctx context.Context, labels map[string]string) ([]mach
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	channels, err := s.st.Channels()
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	routes, err := s.st.Routes()
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	machines, err := s.machines(r.Context(), s.containerLabels(s.st.SessionUser(r)))
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -395,11 +392,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			err = f()
 		}
 	}
-	if in.AlertsEnabled != nil {
-		apply(func() error { return s.st.setFlag("alerts_enabled", *in.AlertsEnabled) })
-	}
-	if in.UpdateCheck != nil {
-		apply(func() error { return s.st.setFlag("update_check", *in.UpdateCheck) })
+	for _, f := range []struct {
+		value *bool
+		key   string
+	}{{in.AlertsEnabled, "alerts_enabled"}, {in.UpdateCheck, "update_check"}, {in.ShowDocker, "show_docker"},
+		{in.ShowServices, "show_services"}, {in.SystemServices, "system_services"}, {in.Private, "private"},
+		{in.Hero, "home_hero"}, {in.System, "home_system"}, {in.GamesHome, "ptero_home"}} {
+		if f.value != nil {
+			apply(func() error { return s.st.setFlag(f.key, *f.value) })
+		}
 	}
 	if in.UpdateAuto != nil {
 		apply(func() error {
@@ -409,26 +410,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return s.autoUpdate()
 		})
 	}
-	if in.ShowDocker != nil {
-		apply(func() error { return s.st.setFlag("show_docker", *in.ShowDocker) })
-	}
-	if in.ShowServices != nil {
-		apply(func() error { return s.st.setFlag("show_services", *in.ShowServices) })
-	}
 	if in.Hide != nil {
 		apply(func() error { return s.st.setHidden(in.Hide.System, in.Hide.Names, in.Hide.Hidden) })
-	}
-	if in.SystemServices != nil {
-		apply(func() error { return s.st.setFlag("system_services", *in.SystemServices) })
 	}
 	if in.MuteMinutes != nil {
 		apply(func() error { return s.st.mute(*in.MuteMinutes, time.Now()) })
 	}
 	if in.Alias != nil {
 		apply(func() error { return s.st.setAlias(in.Alias.Name, in.Alias.Label) })
-	}
-	if in.Private != nil {
-		apply(func() error { return s.st.setFlag("private", *in.Private) })
 	}
 	if in.Rules != nil {
 		apply(func() error { return s.st.SetRules(*in.Rules) })
@@ -448,15 +437,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Host != nil {
 		apply(func() error { return s.st.setName("host_name", *in.Host) })
-	}
-	if in.Hero != nil {
-		apply(func() error { return s.st.setFlag("home_hero", *in.Hero) })
-	}
-	if in.System != nil {
-		apply(func() error { return s.st.setFlag("home_system", *in.System) })
-	}
-	if in.GamesHome != nil {
-		apply(func() error { return s.st.setFlag("ptero_home", *in.GamesHome) })
 	}
 	if in.HiddenGroups != nil {
 		apply(func() error { return s.st.setList("hidden_groups", *in.HiddenGroups) })

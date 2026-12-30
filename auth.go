@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -63,7 +64,7 @@ func (s *Store) CreateFirstUser(username, password string) error {
 }
 
 func hashPassword(username, password string) (string, error) {
-	if username == "" || len(username) > 40 {
+	if username == "" || utf8.RuneCountInString(username) > 40 {
 		return "", errors.New("il faut un nom d'utilisateur (40 caractères au maximum)")
 	}
 	if len(password) < 8 || len(password) > 72 {
@@ -232,7 +233,9 @@ func (l *limiter) attempt(ip string, now time.Time) bool {
 	}
 	if len(l.fails) > 1000 {
 		for key, times := range l.fails {
-			if len(within(times, now)) == 0 {
+			if kept := within(times, now); len(kept) > 0 {
+				l.fails[key] = kept
+			} else {
 				delete(l.fails, key)
 			}
 		}

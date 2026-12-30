@@ -23,9 +23,10 @@ CREATE TABLE IF NOT EXISTS systems(id INTEGER PRIMARY KEY AUTOINCREMENT, name TE
 const offlineAfter = 45 * time.Second
 
 type Report struct {
-	Sample     Sample         `json:"sample"`
-	Info       HostInfo       `json:"info"`
-	Containers []ServiceUsage `json:"containers,omitempty"`
+	Sample     Sample           `json:"sample"`
+	Info       HostInfo         `json:"info"`
+	Containers []ServiceUsage   `json:"containers,omitempty"`
+	States     []containerState `json:"states,omitempty"`
 }
 
 type SystemView struct {
@@ -132,6 +133,27 @@ func (s *Store) RenameSystem(id int64, name string) error {
 	return nil
 }
 
+func (s *Store) SetSystemDocker(id int64, on bool) error {
+	res, err := s.db.Exec(`UPDATE systems SET docker=? WHERE id=?`, on, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) systemByID(id int64, now time.Time) (SystemView, error) {
+	list, err := s.Systems(now)
+	for _, system := range list {
+		if system.ID == id {
+			return system, nil
+		}
+	}
+	return SystemView{}, err
+}
+
 func (s *Store) DeleteSystem(id int64) error {
 	res, err := s.db.Exec(`DELETE FROM systems WHERE id=?`, id)
 	if err != nil {
@@ -219,6 +241,13 @@ func (r *Report) sanitize() {
 	if len(r.Containers) > 200 {
 		r.Containers = r.Containers[:200]
 	}
+	if len(r.States) > maxStates {
+		r.States = r.States[:maxStates]
+	}
+	for i := range r.States {
+		c := &r.States[i]
+		c.Name, c.Status, c.Health = short(c.Name), short(c.Status), short(c.Health)
+	}
 	for i := range r.Containers {
 		c := &r.Containers[i]
 		c.Name = short(c.Name)
@@ -241,6 +270,7 @@ func (s *Server) agentReport(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &report) {
 		return
 	}
+	s.st.seenFrom(id, clientIP(r))
 	if err := s.ingest(id, report, time.Now()); err != nil {
 		fail(w, http.StatusInternalServerError, "enregistrement impossible")
 		return
@@ -319,11 +349,7 @@ func fetchReport(ctx context.Context, client *http.Client, t agentTarget) (Repor
 	return report, nil
 }
 
-func agentClient() *http.Client {
-	return &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-}
+func agentClient() *http.Client { return noRedirectClient(8 * time.Second) }
 
 func (s *Server) poll(ctx context.Context, client *http.Client, problems *sync.Map) {
 	targets, err := s.st.agentTargets()
@@ -405,7 +431,7 @@ func (s *Server) renameSystem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if in.Docker != nil {
-		if _, err := s.st.db.Exec(`UPDATE systems SET docker=? WHERE id=?`, *in.Docker, pathID(r)); err != nil {
+		if err := s.st.SetSystemDocker(pathID(r), *in.Docker); err != nil {
 			saveError(w, err)
 			return
 		}

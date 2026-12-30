@@ -107,9 +107,12 @@ func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) ensureColumns() error {
 	for _, c := range []struct{ table, column, kind string }{
 		{"systems", "url", "TEXT NOT NULL DEFAULT ''"},
+		{"systems", "seen", "TEXT NOT NULL DEFAULT ''"},
 		{"systems", "secret", "TEXT NOT NULL DEFAULT ''"},
 		{"systems", "docker", "INTEGER NOT NULL DEFAULT 1"},
 		{"monitors", "cert_expiry", "INTEGER NOT NULL DEFAULT 0"},
+		{"monitors", "connect", "TEXT NOT NULL DEFAULT ''"},
+		{"monitors", "system", "INTEGER NOT NULL DEFAULT 0"},
 		{"channels", "fallback", "INTEGER NOT NULL DEFAULT 1"},
 		{"channels", "style", "TEXT NOT NULL DEFAULT ''"},
 	} {
@@ -163,6 +166,8 @@ type Monitor struct {
 	RetryInterval int    `json:"retryInterval"`
 	Codes         string `json:"codes"`
 	IgnoreTLS     bool   `json:"ignoreTls"`
+	Connect       string `json:"connect"`
+	System        int64  `json:"system"`
 	Enabled       bool   `json:"enabled"`
 	Alerts        bool   `json:"alerts"`
 
@@ -215,6 +220,15 @@ func (m *Monitor) Validate() error {
 	default:
 		return errors.New("type de sonde inconnu (http, tcp, ping ou docker)")
 	}
+	if m.Type != "http" {
+		m.Connect = ""
+	}
+	if m.Type != "docker" || m.System < 0 {
+		m.System = 0
+	}
+	if m.Connect = strings.TrimSpace(m.Connect); m.Connect != "" && !directAddress(m.Connect) {
+		return errors.New("adresse directe invalide (adresse ou adresse:port)")
+	}
 	if m.Codes == "" {
 		m.Codes = "200-299"
 	}
@@ -237,14 +251,14 @@ func (m *Monitor) Validate() error {
 }
 
 const monitorCols = `id,name,grp,pos,type,target,interval_s,timeout_s,retries,retry_s,codes,ignore_tls,enabled,alerts,
-	status,since,fails,fail_since,last_check,last_ms,last_msg,cert_expiry`
+	status,since,fails,fail_since,last_check,last_ms,last_msg,cert_expiry,connect,system`
 
 type scanner interface{ Scan(...any) error }
 
 func scanMonitor(r scanner) (m Monitor, err error) {
 	err = r.Scan(&m.ID, &m.Name, &m.Group, &m.Pos, &m.Type, &m.Target, &m.Interval, &m.Timeout, &m.Retries,
 		&m.RetryInterval, &m.Codes, &m.IgnoreTLS, &m.Enabled, &m.Alerts, &m.Status, &m.Since, &m.Fails,
-		&m.FailSince, &m.LastCheck, &m.LastMs, &m.LastMsg, &m.CertExpiry)
+		&m.FailSince, &m.LastCheck, &m.LastMs, &m.LastMsg, &m.CertExpiry, &m.Connect, &m.System)
 	return
 }
 
@@ -277,9 +291,9 @@ func (s *Store) SaveMonitor(m *Monitor) error {
 		if m.Pos == 0 {
 			_ = s.db.QueryRow(`SELECT COALESCE(MAX(pos),0)+1 FROM monitors`).Scan(&m.Pos)
 		}
-		res, err := s.db.Exec(`INSERT INTO monitors(name,grp,pos,type,target,interval_s,timeout_s,retries,retry_s,codes,ignore_tls,enabled,alerts)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.Name, m.Group, m.Pos, m.Type, m.Target, m.Interval, m.Timeout, m.Retries,
-			m.RetryInterval, m.Codes, m.IgnoreTLS, m.Enabled, m.Alerts)
+		res, err := s.db.Exec(`INSERT INTO monitors(name,grp,pos,type,target,interval_s,timeout_s,retries,retry_s,codes,ignore_tls,enabled,alerts,connect,system)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.Name, m.Group, m.Pos, m.Type, m.Target, m.Interval, m.Timeout, m.Retries,
+			m.RetryInterval, m.Codes, m.IgnoreTLS, m.Enabled, m.Alerts, m.Connect, m.System)
 		if err != nil {
 			return err
 		}
@@ -287,9 +301,9 @@ func (s *Store) SaveMonitor(m *Monitor) error {
 		return err
 	}
 	res, err := s.db.Exec(`UPDATE monitors SET name=?,grp=?,pos=?,type=?,target=?,interval_s=?,timeout_s=?,retries=?,retry_s=?,
-		codes=?,ignore_tls=?,enabled=?,alerts=?,cert_expiry=0,fails=0,fail_since=CASE WHEN status='down' THEN fail_since ELSE 0 END WHERE id=?`,
+		codes=?,ignore_tls=?,enabled=?,alerts=?,connect=?,system=?,cert_expiry=0,fails=0,fail_since=CASE WHEN status='down' THEN fail_since ELSE 0 END WHERE id=?`,
 		m.Name, m.Group, m.Pos, m.Type, m.Target, m.Interval, m.Timeout, m.Retries, m.RetryInterval, m.Codes,
-		m.IgnoreTLS, m.Enabled, m.Alerts, m.ID)
+		m.IgnoreTLS, m.Enabled, m.Alerts, m.Connect, m.System, m.ID)
 	if err != nil {
 		return err
 	}

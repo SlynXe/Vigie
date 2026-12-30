@@ -78,7 +78,12 @@ func (e *Engine) run(ctx context.Context, m Monitor) {
 	e.slots <- struct{}{}
 	defer func() { <-e.slots }()
 	start := time.Now()
-	r := Probe(ctx, m)
+	var r Result
+	if m.System != 0 {
+		r = e.st.probeRemote(m.System, m.Target, start)
+	} else {
+		r = Probe(ctx, m)
+	}
 	delay := time.Duration(m.Interval) * time.Second
 	if ctx.Err() == nil && !r.Skip {
 		recorded, err := e.st.Record(m.ID, r.OK, r.Ms, r.Msg, time.Now())

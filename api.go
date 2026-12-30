@@ -75,6 +75,10 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+func failRead(w http.ResponseWriter) {
+	fail(w, http.StatusInternalServerError, "lecture impossible")
+}
+
 func saveError(w http.ResponseWriter, err error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, http.StatusNotFound, "élément introuvable")
@@ -149,6 +153,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/cards/{id}", s.private(s.deleteCard))
 	mux.HandleFunc("POST /api/cards/order", s.private(s.orderCards))
 	mux.HandleFunc("GET /api/settings", s.private(s.getSettings))
+	mux.HandleFunc("GET /api/containers", s.private(s.listContainers))
 	mux.HandleFunc("PUT /api/settings", s.private(s.putSettings))
 	mux.HandleFunc("POST /api/panels", s.private(s.savePanel))
 	mux.HandleFunc("PUT /api/panels/{id}", s.private(s.savePanel))
@@ -211,28 +216,28 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 	}
 	monitors, err := s.st.Monitors()
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	cards, err := s.st.Cards()
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	now := time.Now()
 	uptimes, err := s.st.Uptimes(now.Add(-24*time.Hour), now.Add(-30*24*time.Hour))
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	views := make([]monitorView, 0, len(monitors))
 	for _, m := range monitors {
 		if user == "" {
-			m.Target = anonymousTarget(m.Target)
+			m.Target, m.Connect = anonymousTarget(m.Target), ""
 		}
 		beats, err := s.st.Beats(m.ID)
 		if err != nil {
-			fail(w, http.StatusInternalServerError, "lecture impossible")
+			failRead(w)
 			return
 		}
 		up := uptimes[m.ID]
@@ -245,16 +250,22 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 	}
 	systems, err := s.allSystems(ui.Host, now)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	var update any
 	var mutedUntil int64
+	var addresses []knownAddress
 	if user != "" {
 		update, mutedUntil = s.updateView(), s.st.mutedUntil(now.Unix())
+		s.rememberAddress(r)
+		if addresses, err = s.st.addresses(ui.Host); err != nil {
+			failRead(w)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"update": update, "mutedUntil": mutedUntil,
+		"update": update, "mutedUntil": mutedUntil, "addresses": addresses,
 		"user": user, "hasUser": user != "" || s.st.HasUser(), "now": now.Unix(), "ui": ui, "docker": dockerAvailable(), "units": len(s.usage.units.sample(now)) > 0,
 		"systems": systems, "monitors": views, "cards": cards, "categories": categoriesOf(s.st.list("categories"), cards),
 		"certDays": certDays, "games": s.gamesView(requestLanguage(w), user),
@@ -269,16 +280,14 @@ func (s *Server) getServices(w http.ResponseWriter, r *http.Request) {
 	system, _ := strconv.ParseInt(r.URL.Query().Get("system"), 10, 64)
 	switch {
 	case system != 0:
-		others, err := s.st.Systems(time.Now())
+		remote, err := s.st.systemByID(system, time.Now())
 		if err != nil {
-			fail(w, http.StatusInternalServerError, "lecture impossible")
+			failRead(w)
 			return
 		}
 		total = 0
-		for _, o := range others {
-			if o.ID == system && o.Sample != nil {
-				services, total = o.containers, o.Sample.RAMTotal
-			}
+		if remote.Sample != nil {
+			services, total = remote.containers, remote.Sample.RAMTotal
 		}
 	default:
 		list, err := s.usage.Local(ctx)
@@ -289,10 +298,10 @@ func (s *Server) getServices(w http.ResponseWriter, r *http.Request) {
 		services = list
 	}
 	user := s.st.SessionUser(r)
-	hidden, names := s.st.hiddenOn(system), s.containerLabels(user)
+	hidden, names, kind := s.st.hiddenOn(system), s.containerLabels(user), s.st.kinds()
 	visible := []ServiceUsage{}
 	for _, c := range s.st.keptUsage(services) {
-		if s.st.kindShown(c.Name) && (user != "" || !hidden[c.Name]) {
+		if kind(c.Name) && (user != "" || !hidden[c.Name]) {
 			c.Label, c.Hidden = names[c.Name], hidden[c.Name]
 			visible = append(visible, c)
 		}
@@ -304,7 +313,7 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.URL.Query().Get("monitor"), 10, 64)
 	events, err := s.st.Events(id, 100)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	if s.st.SessionUser(r) == "" {
@@ -325,7 +334,7 @@ func (s *Server) getHistory(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	points, err := s.st.History(pathID(r), rg, now)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -344,18 +353,17 @@ func (s *Server) getSystemHistory(w http.ResponseWriter, r *http.Request) {
 	system, _ := strconv.ParseInt(r.URL.Query().Get("system"), 10, 64)
 	host, err := s.st.HostHistory(system, rg, now)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
 	containers, err := s.st.ContainerHistory(system, rg, now)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "lecture impossible")
+		failRead(w)
 		return
 	}
-	hidden := s.st.hiddenOn(system)
-	shown := s.st.systemUnitsShown()
+	hidden, units, kind := s.st.hiddenOn(system), s.st.systemUnitsShown(), s.st.kinds()
 	containers.List = slices.DeleteFunc(containers.List, func(c *ContainerSeries) bool {
-		return hidden[c.Name] || !shown && isSystemUnit(c.Name) || !s.st.kindShown(c.Name)
+		return hidden[c.Name] || !units && isSystemUnit(c.Name) || !kind(c.Name)
 	})
 	names := s.containerLabels(s.st.SessionUser(r))
 	for _, c := range containers.List {
@@ -363,16 +371,14 @@ func (s *Server) getSystemHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	last := s.metrics.Last()
 	if system != 0 {
-		last = Sample{}
-		others, err := s.st.Systems(now)
+		remote, err := s.st.systemByID(system, now)
 		if err != nil {
-			fail(w, http.StatusInternalServerError, "lecture impossible")
+			failRead(w)
 			return
 		}
-		for _, o := range others {
-			if o.ID == system && o.Sample != nil {
-				last = *o.Sample
-			}
+		last = Sample{}
+		if remote.Sample != nil {
+			last = *remote.Sample
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

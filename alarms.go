@@ -69,6 +69,15 @@ type rulesPatch struct {
 }
 
 func (s *Store) SetRules(p rulesPatch) error {
+	limits := []struct {
+		l limit
+		v *int
+	}{{diskLimit, p.DiskPct}, {tempLimit, p.TempC}, {offlineLimit, p.OfflineMin}, {certLimit, p.CertDays}}
+	for _, f := range limits {
+		if f.v != nil && (*f.v < f.l.low || *f.v > f.l.high) {
+			return errorf("la valeur doit être entre %d et %d", f.l.low, f.l.high)
+		}
+	}
 	for _, f := range []struct {
 		key string
 		v   *bool
@@ -79,15 +88,9 @@ func (s *Store) SetRules(p rulesPatch) error {
 			}
 		}
 	}
-	for _, f := range []struct {
-		l limit
-		v *int
-	}{{diskLimit, p.DiskPct}, {tempLimit, p.TempC}, {offlineLimit, p.OfflineMin}, {certLimit, p.CertDays}} {
+	for _, f := range limits {
 		if f.v == nil {
 			continue
-		}
-		if *f.v < f.l.low || *f.v > f.l.high {
-			return errorf("la valeur doit être entre %d et %d", f.l.low, f.l.high)
 		}
 		if err := s.SetSetting(f.l.key, strconv.Itoa(*f.v)); err != nil {
 			return err
