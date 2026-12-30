@@ -2381,6 +2381,7 @@ func TestHiddenPerMachine(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	hostCgroup, cgroupDir, dockerSocket = "absent", "absent", "absent"
 	setLanguage("fr")
 	os.Exit(m.Run())
 }
