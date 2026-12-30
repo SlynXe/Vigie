@@ -85,6 +85,8 @@ Quand une nouvelle version est publiée, Vigie affiche un bandeau à la personne
 
 Pour mettre à jour d'un clic, réponds oui à « Activer le bouton de mise à jour » dans `install.sh` (ce dossier doit venir de `git clone`). Un service à part, `vigie-updater`, reçoit alors le socket Docker et le droit d'écrire dans ce dossier, et ne fait qu'une chose : récupérer la version publiée, la reconstruire (ou télécharger l'image, qui doit être étiquetée `latest`) et relancer Vigie. Les agents des autres machines se mettent à jour séparément.
 
+Quand le bouton est activé, **Réglages → Mises à jour** propose aussi **Installer automatiquement**, coupé par défaut : Vigie installe alors chaque version publiée sans rien demander, puis redémarre.
+
 ## Réglages
 
 Une fois connecté, tout se règle dans l'interface :
@@ -96,6 +98,12 @@ Une fois connecté, tout se règle dans l'interface :
 - les moyens d'alerte ;
 - les conteneurs affichés ou masqués ;
 - ton mot de passe.
+
+## Au quotidien
+
+- **Des noms au lieu des identifiants** : renomme n'importe quel conteneur avec le bouton ✎ dans Consommation. Les serveurs d'un panel Pterodactyl connecté sont nommés tout seuls.
+- **Recherche** : un champ dans Consommation, et sur l'accueil à partir de six cartes. La touche `/` y mène.
+- **Pause des alertes** pendant 1, 8 ou 24 heures pour une maintenance, dans les réglages des alertes. Les évènements restent au journal.
 
 ## Alertes
 
@@ -127,6 +135,8 @@ Vigie peut afficher sur l'accueil les serveurs d'un panel [Pterodactyl](https://
 Vigie peut prévenir quand un serveur qui tournait reste arrêté environ une minute, puis quand il revient (bouton « Serveur de jeu arrêté » dans les réglages des alertes).
 
 > Une clé client a les mêmes droits que ton compte : console, fichiers, démarrage et arrêt. Vigie ne fait que lire et ne réaffiche jamais la clé, qu'elle enregistre chiffrée (voir Sécurité). Remplis **Allowed IPs** avec l'adresse de la machine de Vigie, ou utilise un compte invité avec peu de droits.
+
+Dans Consommation et Système, les conteneurs des serveurs d’un panel connecté s’affichent sous le nom du serveur plutôt que sous leur identifiant.
 
 Le panel est lu toutes les 30 secondes, jusqu'à 100 serveurs. Il lui faut un certificat HTTPS valide (ou du HTTP sur un réseau privé). Sans connexion, les adresses et les liens vers le panel sont masqués.
 

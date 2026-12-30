@@ -27,6 +27,7 @@ const (
 	checkEvery     = 12 * time.Hour
 	updaterSilence = time.Minute
 	updateTimeout  = 30 * time.Minute
+	maxAutoTries   = 3
 )
 
 var releaseAPI = "https://api.github.com/repos/" + repository + "/releases/latest"
@@ -96,14 +97,33 @@ func (s *Server) checkUpdate(ctx context.Context) error {
 	if err := s.st.SetSetting("update_checked", strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
 		return err
 	}
-	if !newer(latest, version) || s.st.Setting("update_notified", "") == latest || !s.st.Rules().Update {
+	if newer(latest, version) && s.st.Setting("update_notified", "") != latest && s.st.Rules().Update {
+		if err := s.st.announceUpdate(latest, time.Now()); err != nil {
+			return err
+		}
+		s.notify.Wake()
+	}
+	return s.autoUpdate()
+}
+
+func (s *Server) autoUpdate() error {
+	v := s.updateView()
+	if !v.Auto || !v.Available || !v.Updater || v.State == "running" {
 		return nil
 	}
-	if err := s.st.announceUpdate(latest, time.Now()); err != nil {
+	tried, count, _ := strings.Cut(s.st.Setting("update_tries", ""), " ")
+	tries, _ := strconv.Atoi(count)
+	if tried != v.Latest {
+		tries = 0
+	}
+	if tries >= maxAutoTries {
+		return nil
+	}
+	if err := s.st.SetSetting("update_tries", v.Latest+" "+strconv.Itoa(tries+1)); err != nil {
 		return err
 	}
-	s.notify.Wake()
-	return nil
+	log.Print(say("installation automatique de la version %s", v.Latest))
+	return s.requestUpdate()
 }
 
 func (s *Store) announceUpdate(latest string, now time.Time) error {
@@ -149,6 +169,7 @@ type updateView struct {
 	Page      string `json:"page"`
 	Available bool   `json:"available"`
 	Check     bool   `json:"check"`
+	Auto      bool   `json:"auto"`
 	Checked   int64  `json:"checked"`
 	Updater   bool   `json:"updater"`
 	State     string `json:"state"`
@@ -174,7 +195,7 @@ func tail(path string, limit int) string {
 }
 
 func (s *Server) updateView() updateView {
-	v := updateView{Current: version, Latest: s.st.Setting("update_latest", ""), Page: releasePage, Check: s.st.Setting("update_check", "1") == "1"}
+	v := updateView{Current: version, Latest: s.st.Setting("update_latest", ""), Page: releasePage, Check: s.st.Setting("update_check", "1") == "1", Auto: s.st.Setting("update_auto", "0") == "1"}
 	v.Checked, _ = strconv.ParseInt(s.st.Setting("update_checked", "0"), 10, 64)
 	v.Available = v.Check && newer(v.Latest, version)
 	dir := updateDir()

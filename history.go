@@ -144,10 +144,11 @@ func nullable(v sql.NullFloat64) *float64 {
 }
 
 type ContainerSeries struct {
-	Name string     `json:"name"`
-	CPU  []*float64 `json:"cpu"`
-	Mem  []*float64 `json:"mem"`
-	Net  []*float64 `json:"net"`
+	Name  string     `json:"name"`
+	Label string     `json:"label,omitempty"`
+	CPU   []*float64 `json:"cpu"`
+	Mem   []*float64 `json:"mem"`
+	Net   []*float64 `json:"net"`
 }
 
 type ContainerHistory struct {

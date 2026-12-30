@@ -223,6 +223,7 @@ func (s *Server) deleteBackground(w http.ResponseWriter, _ *http.Request) {
 
 type containerChoice struct {
 	Name    string `json:"name"`
+	Label   string `json:"label,omitempty"`
 	Hidden  bool   `json:"hidden"`
 	Running bool   `json:"running"`
 }
@@ -268,7 +269,7 @@ func (s *Server) containers(ctx context.Context) []containerChoice {
 	slices.Sort(names)
 	out := []containerChoice{}
 	for _, n := range slices.Compact(names) {
-		out = append(out, containerChoice{n, hidden[n], running[n]})
+		out = append(out, containerChoice{Name: n, Hidden: hidden[n], Running: running[n]})
 	}
 	return out
 }
@@ -284,6 +285,10 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "lecture impossible")
 		return
 	}
+	names, choices := s.containerLabels(s.st.SessionUser(r)), s.containers(r.Context())
+	for i := range choices {
+		choices[i].Label = names[choices[i].Name]
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"channels":      channels,
 		"routes":        routes,
@@ -292,9 +297,10 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"private":       s.st.Setting("private", "0") == "1",
 		"ui":            s.st.UI(),
 		"docker":        dockerAvailable(),
-		"containers":    s.containers(r.Context()),
+		"containers":    choices,
 		"pterodactyl":   s.gameSettings(requestLanguage(w)),
 		"update":        s.updateView(),
+		"mutedUntil":    s.st.mutedUntil(time.Now().Unix()),
 	})
 }
 
@@ -310,6 +316,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		HiddenGroups     *[]string
 		HiddenContainers *[]string
 		UpdateCheck      *bool
+		UpdateAuto       *bool
+		MuteMinutes      *int
+		Alias            *struct{ Name, Label string }
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -325,6 +334,20 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.UpdateCheck != nil {
 		apply(func() error { return s.st.setFlag("update_check", *in.UpdateCheck) })
+	}
+	if in.UpdateAuto != nil {
+		apply(func() error {
+			if err := s.st.setFlag("update_auto", *in.UpdateAuto); err != nil {
+				return err
+			}
+			return s.autoUpdate()
+		})
+	}
+	if in.MuteMinutes != nil {
+		apply(func() error { return s.st.mute(*in.MuteMinutes, time.Now()) })
+	}
+	if in.Alias != nil {
+		apply(func() error { return s.st.setAlias(in.Alias.Name, in.Alias.Label) })
 	}
 	if in.Private != nil {
 		apply(func() error { return s.st.setFlag("private", *in.Private) })

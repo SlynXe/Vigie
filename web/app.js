@@ -399,9 +399,17 @@ function sparkline(times, values) {
 
 const dockerSystems = () => state.systems.filter((s) => (s.id === 0 ? state.docker : s.docker));
 
+function aliasForm(service) {
+  const label = input('label', service.label || '', { maxlength: 60, placeholder: service.name });
+  form(t('Renommer le conteneur'), [
+    el('p', { class: 'muted' }, service.name),
+    field(t('Nom affiché dans Vigie'), label, t('Laisse vide pour revenir au nom d’origine. Docker n’est pas modifié.')),
+  ], t('Enregistrer'), () => save({ alias: { name: service.name, label: label.value } }));
+}
+
 function servicesPanel() {
   const columns = [
-    { key: 'name', label: t('Service'), value: (s) => s.name.toLowerCase() },
+    { key: 'name', label: t('Service'), value: (s) => (s.label || s.name).toLowerCase() },
     { key: 'cpu', label: 'CPU', value: (s) => s.cpu ?? -1 },
     { key: 'mem', label: t('Mémoire'), value: (s) => s.mem },
     { key: 'net', label: t('Réseau'), value: (s) => (s.rx === null ? -1 : s.rx + s.tx) },
@@ -415,7 +423,8 @@ function servicesPanel() {
     historyAt = 0;
     load();
   } });
-  const pickerRow = el('div', { class: 'toolbar' }, picker);
+  const search = el('input', { type: 'search', class: 'filter search', placeholder: t('Chercher…'), 'aria-label': t('Chercher un service'), oninput: () => draw() });
+  const pickerRow = el('div', { class: 'toolbar' }, picker, search);
   const choose = () => {
     const options = dockerSystems();
     if (options.length && !options.some((s) => s.id === system)) {
@@ -423,7 +432,7 @@ function servicesPanel() {
       historyAt = 0;
     }
     const signature = options.map((s) => s.id + s.name).join() + system;
-    pickerRow.hidden = options.length < 2;
+    picker.hidden = options.length < 2;
     if (picker.dataset.signature === signature) return;
     picker.dataset.signature = signature;
     picker.replaceChildren(...options.map((s) => el('option', { value: s.id, selected: s.id === system }, s.name)));
@@ -455,7 +464,8 @@ function servicesPanel() {
       stat(t('Réseau'), rate(rx + tx), `↓ ${rate(rx)}   ↑ ${rate(tx)}`));
 
     const column = columns.find((c) => c.key === sort);
-    const sorted = list.slice().sort((a, b) => {
+    const wanted = search.value.trim().toLowerCase();
+    const sorted = list.filter((s) => !wanted || ((s.label || '') + ' ' + s.name).toLowerCase().includes(wanted)).sort((a, b) => {
       const x = column.value(a), y = column.value(b);
       return (x > y ? 1 : x < y ? -1 : 0) * (ascending ? 1 : -1);
     });
@@ -467,8 +477,9 @@ function servicesPanel() {
       const fill = el('span', {});
       fill.style.width = (100 * s.mem) / biggest + '%';
       const past = history.list.find((c) => c.name === s.name);
-      return el('tr', { title: t('{0} consomme {1} de {2}', s.name, bytes(s.mem), gib(data.ramTotal)) },
-        el('th', { class: 'col-name', scope: 'row' }, el('span', { class: 'dot-up', 'aria-hidden': 'true' }), s.name),
+      return el('tr', { title: t('{0} consomme {1} de {2}', s.label || s.name, bytes(s.mem), gib(data.ramTotal)) },
+        el('th', { class: 'col-name', scope: 'row', title: s.label ? s.name : null }, el('span', { class: 'dot-up', 'aria-hidden': 'true' }), s.label || s.name,
+          state.user ? el('button', { type: 'button', class: 'rename', title: t('Renommer'), 'aria-label': t('Renommer {0}', s.label || s.name), onclick: () => aliasForm(s) }, '✎') : null),
         el('td', { class: 'col-cpu' }, s.cpu === null ? '—' : num(s.cpu, 1) + ' %'),
         el('td', { class: 'col-mem' }, el('div', {}, el('span', {}, bytes(s.mem)), el('span', { class: 'bar' }, fill))),
         el('td', { class: 'col-net' }, s.rx === null ? el('span', { class: 'muted', title: t('Partage le réseau de la machine ou n’en a pas') }, '—') : `↓ ${rate(s.rx)}   ↑ ${rate(s.tx)}`),
@@ -548,7 +559,14 @@ function homeView() {
   const grid = el('div', {});
   const games = gamesSection();
   let signature = '';
-  main.replaceChildren(head.node, banner, system, games.node, grid);
+  const search = el('input', { type: 'search', class: 'filter search', placeholder: t('Chercher un service…  ( / )'), 'aria-label': t('Chercher un service'), oninput: () => sift() });
+  const searchRow = el('div', { class: 'toolbar' }, search);
+  const sift = () => {
+    const wanted = editing ? '' : search.value.trim().toLowerCase();
+    for (const card of grid.querySelectorAll('.card')) card.hidden = !!wanted && !card.textContent.toLowerCase().includes(wanted);
+    for (const section of grid.querySelectorAll('section')) section.hidden = !!wanted && !section.querySelector('.card:not([hidden])');
+  };
+  main.replaceChildren(head.node, banner, system, games.node, searchRow, grid);
   return {
     close: head.close,
     update() {
@@ -575,6 +593,9 @@ function homeView() {
         grid.replaceChildren(...[...names.map((name, i) => categorySection(name, byGroup.get(name) || [], i, names.length)), toolbar].filter(Boolean));
         if (!state.cards.length && !editing) grid.prepend(el('p', { class: 'empty' }, t('Aucune carte pour le moment.')));
       }
+      searchRow.hidden = editing || state.cards.length < 6;
+      if (searchRow.hidden) search.value = '';
+      sift();
       for (const node of grid.querySelectorAll('[data-monitor]')) {
         const m = state.monitors.find((x) => x.id === Number(node.dataset.monitor));
         if (m) updateCardState(node, m);
@@ -862,10 +883,10 @@ function drawSystem(data, cards) {
     const wanted = cards[card].filter.value.trim().toLowerCase();
     let series;
     if (wanted) {
-      series = ranked.filter((c) => c.name.toLowerCase().includes(wanted))
-        .map((c) => ({ name: c.name, color: colors.get(c.name) || COLORS[7], values: c[key] }));
+      series = ranked.filter((c) => (c.label || c.name).toLowerCase().includes(wanted))
+        .map((c) => ({ name: c.label || c.name, color: colors.get(c.name) || COLORS[7], values: c[key] }));
     } else {
-      series = ranked.slice(0, 7).map((c) => ({ name: c.name, color: colors.get(c.name), values: c[key] }));
+      series = ranked.slice(0, 7).map((c) => ({ name: c.label || c.name, color: colors.get(c.name), values: c[key] }));
       const rest = ranked.slice(7);
       if (rest.length) {
         series.push({
@@ -986,7 +1007,7 @@ function containersPanel(settings) {
     settings.docker ? null : el('p', { class: 'muted' }, t('Vigie n’a pas accès à Docker. C’est facultatif : le fichier README explique comment l’activer.')),
     settings.containers.length ? el('p', { class: 'muted' }, t('Les conteneurs décochés disparaissent des graphiques et du tableau de consommation.')) : null,
     choices(settings.containers.map((c) => {
-      const tile = toggle(c.name, !c.hidden, (on) => {
+      const tile = toggle(c.label || c.name, !c.hidden, (on) => {
         hidden = hidden.filter((x) => x !== c.name);
         if (!on) hidden.push(c.name);
         panel.run(() => save({ hiddenContainers: hidden }));
@@ -1243,6 +1264,10 @@ function alertsPanel(settings, rerender) {
   const panel = settingsPanel(t('Alertes'));
   panel.add(
     toggle(t('Envoyer les alertes'), settings.alertsEnabled, (on) => panel.run(() => save({ alertsEnabled: on }))),
+    el('div', { class: 'toolbar' }, el('span', { class: 'muted grow' },
+      settings.mutedUntil ? t('Alertes en pause jusqu’à {0}', dateTime(settings.mutedUntil)) : t('Pause pendant une maintenance')),
+    ...[[60, t('1 h')], [480, t('8 h')], [1440, t('24 h')]].map(([minutes, label]) => button(label, () => panel.run(async () => { await save({ muteMinutes: minutes }); await rerender(); }))),
+    settings.mutedUntil ? button(t('Reprendre'), () => panel.run(async () => { await save({ muteMinutes: 0 }); await rerender(); }), 'primary') : null),
     ...settings.channels.map((c) => item(c.name, [CHANNELS[c.type]?.label || c.type, c.hint].filter(Boolean).join(' · '),
       toggle(t('Actif'), c.enabled, (on) => panel.run(() => api('PUT', 'api/channels/' + c.id, { enabled: on }))),
       toggle(t('Par défaut'), c.default, (on) => panel.run(async () => { await api('PUT', 'api/channels/' + c.id, { default: on }); await rerender(); })),
@@ -1367,7 +1392,15 @@ function updatesPanel(update, rerender) {
   panel.add(
     el('p', {}, t('Version installée : {0}', update.current)),
     el('p', { class: 'muted' }, update.latest ? t('Dernière version publiée : {0}', update.latest) + ' · ' + checked : checked),
-    choices([toggle(t('Chercher les mises à jour'), update.check, (on) => panel.run(async () => { await save({ updateCheck: on }); await rerender(); }))]),
+    choices([
+      toggle(t('Chercher les mises à jour'), update.check, (on) => panel.run(async () => { await save({ updateCheck: on }); await rerender(); })),
+      update.updater || update.auto
+        ? toggle(t('Installer automatiquement'), update.auto, (on) => panel.run(async () => { await save({ updateAuto: on }); await rerender(); }))
+        : null,
+    ].filter(Boolean)),
+    update.updater || update.auto
+      ? el('p', { class: 'muted' }, t('Avec l’installation automatique, Vigie installe sans rien demander tout ce qui est publié sur son dépôt, puis redémarre.'))
+      : null,
     el('div', { class: 'toolbar' },
       button(t('Vérifier maintenant'), () => panel.run(async () => { await api('POST', 'api/update/check', {}); await rerender(); })),
       update.available && update.updater && update.state !== 'running'
@@ -1380,6 +1413,17 @@ function updatesPanel(update, rerender) {
     update.log ? el('details', {}, el('summary', {}, t('Voir le détail')), el('pre', {}, update.log)) : null,
     el('p', { class: 'muted' }, t('La recherche interroge GitHub deux fois par jour. Les agents des autres machines se mettent à jour séparément.')));
   return panel.node;
+}
+
+function showMuted(until) {
+  const box = $('#muted');
+  box.hidden = !until;
+  if (!until) return;
+  box.replaceChildren(el('span', {}, t('Alertes en pause jusqu’à {0}', dateTime(until))),
+    button(t('Reprendre'), async () => {
+      await save({ muteMinutes: 0 });
+      await refresh(true);
+    }, 'primary'));
 }
 
 let runningVersion = null;
@@ -1502,6 +1546,7 @@ async function refresh(force) {
     $('#account').textContent = state.user || (state.hasUser ? t('Se connecter') : t('Créer le compte'));
     applyUI();
     showUpdate(state.update);
+    showMuted(state.mutedUntil);
     $('#nav').hidden = $('#mode').hidden = !!state.locked;
     if (state.locked) {
       if (previous && previous.locked) return;
@@ -1535,6 +1580,13 @@ $('#mode').title = t($('#mode').title);
 $('#lang').textContent = LANG === 'en' ? 'FR' : 'EN';
 $('#lang').title = LANG === 'en' ? 'Afficher en français' : 'Show in English';
 $('#lang').addEventListener('click', () => setLanguage(LANG === 'en' ? 'fr' : 'en'));
+window.addEventListener('keydown', (e) => {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || dialog.open || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) return;
+  const search = [...main.querySelectorAll('input.search')].find((x) => x.offsetParent);
+  if (!search) return;
+  e.preventDefault();
+  search.focus();
+});
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', () => refresh(false));
 setInterval(() => refresh(false), 10000);

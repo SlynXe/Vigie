@@ -21,6 +21,7 @@ import (
 
 type gameServer struct {
 	ID          string  `json:"id"`
+	UUID        string  `json:"-"`
 	Name        string  `json:"name"`
 	Node        string  `json:"node"`
 	State       string  `json:"state"`
@@ -231,6 +232,7 @@ func pteroGet(ctx context.Context, base, key, path string, out any) error {
 
 type pteroServer struct {
 	Identifier, Name, Node string
+	UUID                   string
 	Status                 *string
 	Maintenance            bool `json:"is_node_under_maintenance"`
 	Suspended              bool `json:"is_suspended"`
@@ -333,7 +335,7 @@ func fetchGames(ctx context.Context, base, key string, all bool) ([]gameServer, 
 	for i, d := range list.Data {
 		p := d.Attributes
 		out[i] = gameServer{
-			ID: p.Identifier, Name: truncate(p.Name, 80), Node: truncate(p.Node, 80), State: "unknown", CPULimit: p.Limits.CPU,
+			ID: p.Identifier, UUID: truncate(p.UUID, 64), Name: truncate(p.Name, 80), Node: truncate(p.Node, 80), State: "unknown", CPULimit: p.Limits.CPU,
 			MemoryLimit: p.Limits.Memory << 20, DiskLimit: p.Limits.Disk << 20,
 			Address: p.address(), Link: base + "/server/" + url.PathEscape(p.Identifier),
 		}
@@ -432,7 +434,7 @@ func (s *Server) refreshGames(ctx context.Context, watch *gameWatch) {
 			default:
 				unknown := make([]gameServer, len(state.servers))
 				for i, g := range state.servers {
-					unknown[i] = gameServer{ID: g.ID, Name: g.Name, Node: g.Node, State: "unknown", Address: g.Address, Link: g.Link}
+					unknown[i] = gameServer{ID: g.ID, UUID: g.UUID, Name: g.Name, Node: g.Node, State: "unknown", Address: g.Address, Link: g.Link}
 				}
 				state.servers = unknown
 			}
@@ -454,6 +456,25 @@ func (s *Server) PollGames(ctx context.Context) {
 		case <-time.After(30 * time.Second):
 		}
 	}
+}
+
+func (s *Server) serverNames(user string) map[string]string {
+	if user == "" && s.st.Setting("ptero_home", "1") != "1" {
+		return nil
+	}
+	panels, err := s.st.Panels()
+	if err != nil {
+		return nil
+	}
+	names := map[string]string{}
+	for _, p := range panels {
+		for _, g := range s.games.get(p.ID).servers {
+			if g.UUID != "" && g.Name != "" {
+				names[g.UUID] = g.Name
+			}
+		}
+	}
+	return names
 }
 
 func (s *Server) gamesView(lang, user string) any {

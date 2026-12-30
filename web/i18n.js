@@ -1,6 +1,18 @@
 'use strict';
 
 const EN = {
+  'Chercher…': 'Search…',
+  'Chercher un service': 'Search a service',
+  'Chercher un service…  ( / )': 'Search a service…  ( / )',
+  'Renommer le conteneur': 'Rename the container',
+  'Nom affiché dans Vigie': 'Name shown in Vigie',
+  'Laisse vide pour revenir au nom d’origine. Docker n’est pas modifié.': 'Leave empty to go back to the original name. Docker is not changed.',
+  'Alertes en pause jusqu’à {0}': 'Alerts paused until {0}',
+  'Pause pendant une maintenance': 'Pause during maintenance',
+  '1 h': '1 h',
+  '8 h': '8 h',
+  'Installer automatiquement': 'Install automatically',
+  'Avec l’installation automatique, Vigie installe sans rien demander tout ce qui est publié sur son dépôt, puis redémarre.': 'With automatic installation, Vigie installs whatever is published on its repository without asking, then restarts.',
   'Mises à jour': 'Updates',
   'Dernière recherche : {0}': 'Last check: {0}',
   'Aucune recherche pour le moment.': 'Not checked yet.',

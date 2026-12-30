@@ -14,11 +14,12 @@ import (
 )
 
 type ServiceUsage struct {
-	Name string   `json:"name"`
-	CPU  *float64 `json:"cpu"`
-	Mem  uint64   `json:"mem"`
-	Rx   *float64 `json:"rx"`
-	Tx   *float64 `json:"tx"`
+	Name  string   `json:"name"`
+	Label string   `json:"label,omitempty"`
+	CPU   *float64 `json:"cpu"`
+	Mem   uint64   `json:"mem"`
+	Rx    *float64 `json:"rx"`
+	Tx    *float64 `json:"tx"`
 }
 
 type reading struct {

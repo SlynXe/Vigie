@@ -83,9 +83,17 @@ When a new release is published, Vigie shows a banner to the signed-in user and 
 
 To update with one click, answer yes to “Enable the update button” in `install.sh` (this folder must come from `git clone`). A separate `vigie-updater` service then gets the Docker socket and write access to this folder, and does one thing: fetch the published version, rebuild it (or pull the image, which must be tagged `latest`) and restart Vigie. Agents on other machines are updated separately.
 
+With the button enabled, **Settings → Updates** also offers **Install automatically**, off by default: Vigie then installs each published version without asking, and restarts.
+
 ## Settings
 
 Once signed in, everything is set in the interface: cards, their categories and monitors; title, machine name, background and language; what shows on the home page; other systems to monitor; alert channels; shown or hidden containers; your password. The **FR / EN** button at the top changes the language on your own screen.
+
+## Everyday comforts
+
+- **Names instead of identifiers**: rename any container with the ✎ button in Consumption. Servers of a connected Pterodactyl panel are named automatically.
+- **Search**: a field in Consumption, and on the home page from six cards on. The `/` key jumps to it.
+- **Pause alerts** for 1, 8 or 24 hours during maintenance, in the alert settings. Events are still logged.
 
 ## Alerts
 
@@ -117,6 +125,8 @@ Vigie can list the servers of a [Pterodactyl](https://pterodactyl.io) panel on t
 Vigie can warn you when a server that was running stays stopped for about a minute, and again when it is back (switch “Game server stopped” in the alert settings).
 
 > A client key has the same rights as your account: console, files, start and stop. Vigie only reads, and never shows the key again, but it is stored in the database (encrypted, see Security). Fill in **Allowed IPs** with the address of the Vigie machine, or use a sub-user account with few permissions.
+
+In Consumption and System, the containers of a connected panel’s servers appear under the server name instead of their identifier.
 
 The panel is read every 30 seconds, up to 100 servers. It needs a valid HTTPS certificate (or plain HTTP on a private network). Without a sign-in, addresses and links to the panel are hidden.
 

@@ -249,12 +249,13 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var update any
+	var mutedUntil int64
 	if user != "" {
-		update = s.updateView()
+		update, mutedUntil = s.updateView(), s.st.mutedUntil(now.Unix())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"update": update,
-		"user":   user, "hasUser": user != "" || s.st.HasUser(), "now": now.Unix(), "ui": ui, "docker": dockerAvailable(),
+		"update": update, "mutedUntil": mutedUntil,
+		"user": user, "hasUser": user != "" || s.st.HasUser(), "now": now.Unix(), "ui": ui, "docker": dockerAvailable(),
 		"systems": systems, "monitors": views, "cards": cards, "categories": categoriesOf(s.st.list("categories"), cards),
 		"certDays": certDays, "games": s.gamesView(requestLanguage(w), user),
 	})
@@ -287,10 +288,11 @@ func (s *Server) getServices(w http.ResponseWriter, r *http.Request) {
 		}
 		services = list
 	}
-	hidden := s.hidden()
+	hidden, names := s.hidden(), s.containerLabels(s.st.SessionUser(r))
 	visible := []ServiceUsage{}
 	for _, c := range services {
 		if !hidden[c.Name] {
+			c.Label = names[c.Name]
 			visible = append(visible, c)
 		}
 	}
@@ -351,6 +353,10 @@ func (s *Server) getSystemHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	hidden := s.hidden()
 	containers.List = slices.DeleteFunc(containers.List, func(c *ContainerSeries) bool { return hidden[c.Name] })
+	names := s.containerLabels(s.st.SessionUser(r))
+	for _, c := range containers.List {
+		c.Label = names[c.Name]
+	}
 	last := s.metrics.Last()
 	if system != 0 {
 		last = Sample{}

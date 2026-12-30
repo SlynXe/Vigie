@@ -1985,6 +1985,29 @@ func TestUpdates(t *testing.T) {
 		t.Error("annonce visible sans compte :", w.Body.String())
 	}
 
+	request := filepath.Join(box, "request")
+	if err := app.autoUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(request); err == nil {
+		t.Error("installation automatique sans l'avoir demandée")
+	}
+	if err := st.SetSetting("update_auto", "1"); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(box, "status"))
+	for attempt := range maxAutoTries + 2 {
+		os.Remove(request)
+		if err := app.checkUpdate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(request)
+		if asked := err == nil; asked != (attempt < maxAutoTries) {
+			t.Error("essai", attempt+1, ":", asked)
+		}
+	}
+	os.Remove(request)
+
 	if err := st.SetSetting("update_check", "0"); err != nil {
 		t.Fatal(err)
 	}
@@ -1994,6 +2017,143 @@ func TestUpdates(t *testing.T) {
 	answer = `{"tag_name":"; rm -rf /"}`
 	if err := app.checkUpdate(context.Background()); err == nil {
 		t.Error("étiquette invalide acceptée")
+	}
+}
+
+func TestServerNames(t *testing.T) {
+	const uuid = "d5f05e8e-2a6b-4b72-85ec-1ef4e16c89d2"
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/client" {
+			io.WriteString(w, `{"object":"list","data":[{"attributes":{"identifier":"d5f05e8e","uuid":"`+uuid+`","name":"Node-01"}}]}`)
+			return
+		}
+		io.WriteString(w, `{"attributes":{"current_state":"running","resources":{}}}`)
+	}))
+	defer fake.Close()
+	games, err := fetchGames(context.Background(), fake.URL, "ptlc_essai", false)
+	if err != nil || len(games) != 1 || games[0].UUID != uuid {
+		t.Fatal(err, games)
+	}
+
+	st := newStore(t)
+	p := panel{Name: "Jeux", URL: fake.URL, Key: "ptlc_essai"}
+	if err := st.savePanel(&p); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := st.AddSystem("vps", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := NewNotifier(st)
+	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
+	app.games.set(p.ID, games)
+	report := Report{Sample: Sample{RAMTotal: 1000}, Containers: []ServiceUsage{{Name: uuid, Mem: 10, Label: "faux"}, {Name: "db-bot", Mem: 5, Label: "faux"}}}
+	for _, at := range []time.Time{time.Now().Add(-2 * time.Minute), time.Now()} {
+		if err := app.ingest(id, report, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(path string) string {
+		w := httptest.NewRecorder()
+		app.Handler().ServeHTTP(w, fromHome(path))
+		return w.Body.String()
+	}
+	number := strconv.FormatInt(id, 10)
+	for _, path := range []string{"/api/services?system=" + number, "/api/system/history?range=1h&system=" + number} {
+		body := get(path)
+		if !strings.Contains(body, `"label":"Node-01"`) || !strings.Contains(body, uuid) || strings.Contains(body, "faux") {
+			t.Error(path, body)
+		}
+	}
+	if body := get("/api/state"); strings.Contains(body, uuid) {
+		t.Error("identifiant complet visible sans compte :", body)
+	}
+	if err := st.SetSetting("ptero_home", "0"); err != nil {
+		t.Fatal(err)
+	}
+	if body := get("/api/services?system=" + number); strings.Contains(body, "Node-01") {
+		t.Error("nom visible sans compte alors que l'accueil le masque :", body)
+	}
+	if app.serverNames("admin")[uuid] != "Node-01" {
+		t.Error("nom absent pour le compte connecté")
+	}
+}
+
+func TestAliasesAndMute(t *testing.T) {
+	const uuid = "056e1e49-4880-482d-b1c1-6209f5f3997d"
+	st := newStore(t)
+	for _, bad := range [][2]string{{"../x", "a"}, {"web", strings.Repeat("a", 61)}, {"web", "a\nb"}} {
+		if err := st.setAlias(bad[0], bad[1]); err == nil {
+			t.Error("alias accepté :", bad)
+		}
+	}
+	if err := st.setAlias(uuid, "  Resi légal  "); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := st.AddSystem("vps", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := NewNotifier(st)
+	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
+	report := Report{Sample: Sample{RAMTotal: 1000}, Containers: []ServiceUsage{{Name: uuid, Mem: 10}}}
+	if err := app.ingest(id, report, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	services := func() string {
+		w := httptest.NewRecorder()
+		app.Handler().ServeHTTP(w, fromHome("/api/services?system="+strconv.FormatInt(id, 10)))
+		return w.Body.String()
+	}
+	if body := services(); !strings.Contains(body, `"label":"Resi légal"`) {
+		t.Error(body)
+	}
+	if err := st.setAlias(uuid, ""); err != nil {
+		t.Fatal(err)
+	}
+	if body := services(); strings.Contains(body, "label") {
+		t.Error("alias non retiré :", body)
+	}
+
+	if _, err := st.AddChannel("Web", "webhook", map[string]string{"url": "http://127.0.0.1:9/x"}); err != nil {
+		t.Fatal(err)
+	}
+	m := addMonitor(t, st, "tcp", "127.0.0.1:9")
+	m.Retries = 0
+	if err := st.SaveMonitor(&m); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	record := func(ok bool, at time.Time) string {
+		if _, err := st.Record(m.ID, ok, 1, "x", at); err != nil {
+			t.Fatal(err)
+		}
+		events, err := st.Events(m.ID, 1)
+		if err != nil || len(events) != 1 {
+			t.Fatal(err, events)
+		}
+		return events[0].Notify
+	}
+	if _, err := st.Record(m.ID, true, 1, "x", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.mute(60, now); err != nil {
+		t.Fatal(err)
+	}
+	if st.mutedUntil(now.Unix()) == 0 {
+		t.Error("pause non prise en compte")
+	}
+	if got := record(false, now.Add(time.Minute)); got != "skipped" {
+		t.Error("alerte envoyée pendant la pause :", got)
+	}
+	if got := record(true, now.Add(2*time.Hour)); got != "pending" {
+		t.Error("alerte perdue après la pause :", got)
+	}
+	if err := st.mute(maxMute+1, now); err == nil {
+		t.Error("pause trop longue acceptée")
+	}
+	if err := st.mute(0, now); err != nil || st.mutedUntil(now.Unix()) != 0 {
+		t.Error("pause non levée", err)
 	}
 }
 

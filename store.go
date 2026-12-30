@@ -400,7 +400,7 @@ func (s *Store) Record(id int64, ok bool, ms int, msg string, now time.Time) (Re
 func queueEvent(tx *sql.Tx, e Event, alerts bool) error {
 	res, err := tx.Exec(`INSERT INTO events(monitor_id,name,type,target,ts,status,message,duration,notify) VALUES(?,?,?,?,?,?,?,?,'skipped')`,
 		e.MonitorID, e.Name, e.Type, e.Target, e.TS, e.Status, e.Message, e.Duration)
-	if err != nil || !alerts || setting(tx, "alerts_enabled", "1") != "1" {
+	if err != nil || !alerts || setting(tx, "alerts_enabled", "1") != "1" || muted(tx, e.TS) {
 		return err
 	}
 	id, err := res.LastInsertId()

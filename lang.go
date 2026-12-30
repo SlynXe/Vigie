@@ -207,6 +207,7 @@ var english = map[string]string{
 	"GitHub ne répond pas : %s": "GitHub does not answer: %s", "GitHub a répondu %d": "GitHub answered %d", "réponse de GitHub illisible": "unreadable answer from GitHub",
 	"recherche de mise à jour : %v": "update check: %v", "aucune mise à jour à installer": "no update to install",
 	"le service de mise à jour n'est pas actif": "the update service is not running", "une mise à jour est déjà en cours": "an update is already running",
+	"installation automatique de la version %s": "installing version %s automatically",
 	usage: usageEnglish,
 }
 
