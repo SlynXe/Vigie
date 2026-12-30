@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -769,7 +770,7 @@ func TestSetupAndSettings(t *testing.T) {
 		t.Error("second premier compte créé")
 	}
 
-	if code, body := call("PUT", "/api/settings", `{"title":"Maison","host":"nas","hero":false,"system":false,"hiddenGroups":["Jeux"],"hiddenContainers":["secret"]}`); code != 200 {
+	if code, body := call("PUT", "/api/settings", `{"title":"Maison","host":"nas","hero":false,"system":false,"hiddenGroups":["Jeux"],"hide":{"system":0,"names":["secret"],"hidden":true}}`); code != 200 {
 		t.Fatal(code, body)
 	}
 	ui := st.UI()
@@ -2021,10 +2022,10 @@ func TestUpdates(t *testing.T) {
 }
 
 func TestServerNames(t *testing.T) {
-	const uuid = "d5f05e8e-2a6b-4b72-85ec-1ef4e16c89d2"
+	const uuid = "11111111-2222-3333-4444-555555555555"
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/client" {
-			io.WriteString(w, `{"object":"list","data":[{"attributes":{"identifier":"d5f05e8e","uuid":"`+uuid+`","name":"Node-01"}}]}`)
+			io.WriteString(w, `{"object":"list","data":[{"attributes":{"identifier":"11111111","uuid":"`+uuid+`","name":"Serveur-A"}}]}`)
 			return
 		}
 		io.WriteString(w, `{"attributes":{"current_state":"running","resources":{}}}`)
@@ -2047,7 +2048,7 @@ func TestServerNames(t *testing.T) {
 	n := NewNotifier(st)
 	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
 	app.games.set(p.ID, games)
-	report := Report{Sample: Sample{RAMTotal: 1000}, Containers: []ServiceUsage{{Name: uuid, Mem: 10, Label: "faux"}, {Name: "db-bot", Mem: 5, Label: "faux"}}}
+	report := Report{Sample: Sample{RAMTotal: 1000}, Containers: []ServiceUsage{{Name: uuid, Mem: 10, Label: "faux"}, {Name: "base-exemple", Mem: 5, Label: "faux"}}}
 	for _, at := range []time.Time{time.Now().Add(-2 * time.Minute), time.Now()} {
 		if err := app.ingest(id, report, at); err != nil {
 			t.Fatal(err)
@@ -2061,7 +2062,7 @@ func TestServerNames(t *testing.T) {
 	number := strconv.FormatInt(id, 10)
 	for _, path := range []string{"/api/services?system=" + number, "/api/system/history?range=1h&system=" + number} {
 		body := get(path)
-		if !strings.Contains(body, `"label":"Node-01"`) || !strings.Contains(body, uuid) || strings.Contains(body, "faux") {
+		if !strings.Contains(body, `"label":"Serveur-A"`) || !strings.Contains(body, uuid) || strings.Contains(body, "faux") {
 			t.Error(path, body)
 		}
 	}
@@ -2071,23 +2072,23 @@ func TestServerNames(t *testing.T) {
 	if err := st.SetSetting("ptero_home", "0"); err != nil {
 		t.Fatal(err)
 	}
-	if body := get("/api/services?system=" + number); strings.Contains(body, "Node-01") {
+	if body := get("/api/services?system=" + number); strings.Contains(body, "Serveur-A") {
 		t.Error("nom visible sans compte alors que l'accueil le masque :", body)
 	}
-	if app.serverNames("admin")[uuid] != "Node-01" {
+	if app.serverNames("admin")[uuid] != "Serveur-A" {
 		t.Error("nom absent pour le compte connecté")
 	}
 }
 
 func TestAliasesAndMute(t *testing.T) {
-	const uuid = "056e1e49-4880-482d-b1c1-6209f5f3997d"
+	const uuid = "66666666-7777-8888-9999-000000000000"
 	st := newStore(t)
 	for _, bad := range [][2]string{{"../x", "a"}, {"web", strings.Repeat("a", 61)}, {"web", "a\nb"}} {
 		if err := st.setAlias(bad[0], bad[1]); err == nil {
 			t.Error("alias accepté :", bad)
 		}
 	}
-	if err := st.setAlias(uuid, "  Resi légal  "); err != nil {
+	if err := st.setAlias(uuid, "  Serveur B  "); err != nil {
 		t.Fatal(err)
 	}
 	id, _, err := st.AddSystem("vps", "")
@@ -2105,7 +2106,7 @@ func TestAliasesAndMute(t *testing.T) {
 		app.Handler().ServeHTTP(w, fromHome("/api/services?system="+strconv.FormatInt(id, 10)))
 		return w.Body.String()
 	}
-	if body := services(); !strings.Contains(body, `"label":"Resi légal"`) {
+	if body := services(); !strings.Contains(body, `"label":"Serveur B"`) {
 		t.Error(body)
 	}
 	if err := st.setAlias(uuid, ""); err != nil {
@@ -2154,6 +2155,228 @@ func TestAliasesAndMute(t *testing.T) {
 	}
 	if err := st.mute(0, now); err != nil || st.mutedUntil(now.Unix()) != 0 {
 		t.Error("pause non levée", err)
+	}
+}
+
+func TestUnits(t *testing.T) {
+	root := t.TempDir()
+	old := hostCgroup
+	hostCgroup = root
+	defer func() { hostCgroup = old }()
+	unit := func(path string, pids, mem, cache, usec int) {
+		dir := filepath.Join(root, "system.slice", path)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range map[string]string{"pids.current": strconv.Itoa(pids), "memory.current": strconv.Itoa(mem),
+			"memory.stat": "anon 1\ninactive_file " + strconv.Itoa(cache) + "\n", "cpu.stat": "usage_usec " + strconv.Itoa(usec) + "\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(value+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	unit("nginx.service", 3, 5000, 1000, 1000000)
+	unit("system-postgresql.slice/postgresql@15-main.service", 2, 900, 0, 10)
+	unit("systemd-journald.service", 1, 800, 0, 10)
+	unit("vide.service", 0, 100, 0, 10)
+	unit("docker-abc.scope", 1, 100, 0, 10)
+
+	var r unitReader
+	now := time.Now()
+	read := func(at time.Time) map[string]ServiceUsage {
+		out := map[string]ServiceUsage{}
+		for _, c := range r.sample(at) {
+			out[c.Name] = c
+		}
+		return out
+	}
+	first := read(now)
+	if len(first) != 3 || first["nginx.service"].Mem != 4000 || first["nginx.service"].CPU != nil {
+		t.Fatalf("%+v", first)
+	}
+	unit("nginx.service", 3, 5000, 1000, 1000000+10_000_000*runtime.NumCPU()/2)
+	if cpu := read(now.Add(10 * time.Second))["nginx.service"].CPU; cpu == nil || *cpu < 49 || *cpu > 51 {
+		t.Error("processeur :", cpu)
+	}
+	if !isSystemUnit("systemd-journald.service") || !isSystemUnit("docker.service") || isSystemUnit("mariadb.service") || isSystemUnit("docker") {
+		t.Error("tri des services système")
+	}
+
+	st := newStore(t)
+	list := []ServiceUsage{{Name: "nginx.service"}, {Name: "cron.service"}, {Name: "web"}}
+	if got := st.keptUsage(list); len(got) != 2 {
+		t.Error(got)
+	}
+	if err := st.setAlias("postgresql@15-main.service", "Base"); err != nil {
+		t.Error(err)
+	}
+
+	id, _, err := st.AddSystem("vps", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	follow := false
+	if _, err := st.db.Exec(`UPDATE systems SET docker=? WHERE id=?`, follow, id); err != nil {
+		t.Fatal(err)
+	}
+	n := NewNotifier(st)
+	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
+	report := Report{Sample: Sample{RAMTotal: 1000}, Containers: []ServiceUsage{{Name: "web", Mem: 1}, {Name: "mariadb.service", Mem: 2}, {Name: "cron.service", Mem: 3}}}
+	for _, at := range []time.Time{time.Now().Add(-2 * time.Minute), time.Now()} {
+		if err := app.ingest(id, report, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/api/services?system=", "/api/system/history?range=1h&system="} {
+		w := httptest.NewRecorder()
+		app.Handler().ServeHTTP(w, fromHome(path+strconv.FormatInt(id, 10)))
+		body := w.Body.String()
+		if !strings.Contains(body, "mariadb.service") || strings.Contains(body, "cron.service") || strings.Contains(body, `"web"`) {
+			t.Error(path, body)
+		}
+	}
+}
+
+func TestHiddenAndKinds(t *testing.T) {
+	st := newStore(t)
+	if err := st.SetPassword("admin", "mot-de-passe"); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := st.AddSystem("vps", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := NewNotifier(st)
+	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
+	report := Report{Sample: Sample{RAMTotal: 1000}, Containers: []ServiceUsage{{Name: "web", Mem: 1, Hidden: true}, {Name: "mariadb.service", Mem: 2}}}
+	if err := app.ingest(id, report, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	token, _, ok := st.Login("admin", "mot-de-passe", false, time.Now())
+	if !ok {
+		t.Fatal("connexion")
+	}
+	call := func(signed bool, method, path, body string) string {
+		req := fromHome(path)
+		req.Method, req.Body = method, io.NopCloser(strings.NewReader(body))
+		req.Header.Set("X-Vigie", "1")
+		if signed {
+			req.AddCookie(&http.Cookie{Name: cookieName, Value: token})
+		}
+		w := httptest.NewRecorder()
+		app.Handler().ServeHTTP(w, req)
+		return w.Body.String()
+	}
+	number := strconv.FormatInt(id, 10)
+	path := "/api/services?system=" + number
+	if body := call(true, "GET", path, ""); strings.Contains(body, `"hidden":true`) {
+		t.Error("l'agent ne doit pas pouvoir masquer :", body)
+	}
+	if body := call(true, "PUT", "/api/settings", `{"hide":{"system":`+number+`,"names":["web","mariadb.service"],"hidden":true}}`); !strings.Contains(body, "ok") && strings.Contains(body, "error") {
+		t.Fatal(body)
+	}
+	if body := call(false, "GET", path, ""); strings.Contains(body, "web") || strings.Contains(body, "mariadb") {
+		t.Error("caché visible sans compte :", body)
+	}
+	if body := call(true, "GET", path, ""); strings.Count(body, `"hidden":true`) != 2 {
+		t.Error(body)
+	}
+	call(true, "PUT", "/api/settings", `{"hide":{"system":`+number+`,"names":["web"],"hidden":false}}`)
+	if body := call(false, "GET", path, ""); !strings.Contains(body, "web") || strings.Contains(body, "mariadb") {
+		t.Error("réaffichage :", body)
+	}
+	call(true, "PUT", "/api/settings", `{"hide":{"system":`+number+`,"names":["mariadb.service"],"hidden":false},"showDocker":false}`)
+	if body := call(true, "GET", path, ""); strings.Contains(body, `"web"`) || !strings.Contains(body, "mariadb.service") {
+		t.Error("conteneurs coupés :", body)
+	}
+	call(true, "PUT", "/api/settings", `{"showDocker":true,"showServices":false}`)
+	if body := call(true, "GET", path, ""); !strings.Contains(body, `"web"`) || strings.Contains(body, "mariadb") {
+		t.Error("services coupés :", body)
+	}
+	if err := st.setHidden(0, []string{"../x"}, true); err == nil {
+		t.Error("nom invalide accepté")
+	}
+}
+
+func TestHiddenPerMachine(t *testing.T) {
+	dir := t.TempDir()
+	st, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { st.Close() }()
+	first, _, err := st.AddSystem("alpha", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting("hidden_containers", `["ancien","outil.service"]`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if st, err = OpenStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, system := range []int64{0, first} {
+		if hidden := st.hiddenOn(system); !hidden["ancien"] || !hidden["outil.service"] || len(hidden) != 2 {
+			t.Error("ancienne liste non reprise sur", system, hidden)
+		}
+	}
+	if st.Setting("hidden_containers", "") != "" {
+		t.Error("ancienne liste conservée")
+	}
+	later, _, err := st.AddSystem("beta", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.hiddenOn(later)) != 0 {
+		t.Error("une nouvelle machine hérite de l'ancienne liste")
+	}
+	if err := st.setHidden(first, []string{"outil.service"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if st.hiddenOn(first)["outil.service"] || !st.hiddenOn(0)["outil.service"] {
+		t.Error("le réaffichage a touché une autre machine")
+	}
+	if err := st.setHidden(later, []string{"web"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if st.hiddenOn(0)["web"] || st.hiddenOn(first)["web"] || !st.hiddenOn(later)["web"] {
+		t.Error("le masquage a touché une autre machine")
+	}
+
+	n := NewNotifier(st)
+	app := &Server{st: st, notify: n, engine: NewEngine(st, n.Wake), metrics: NewMetrics(t.TempDir())}
+	report := Report{Sample: Sample{RAMTotal: 1000}, Containers: []ServiceUsage{{Name: "web", Mem: 1}}}
+	for _, system := range []int64{first, later} {
+		for _, at := range []time.Time{time.Now().Add(-2 * time.Minute), time.Now()} {
+			if err := app.ingest(system, report, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for system, visible := range map[int64]bool{first: true, later: false} {
+		w := httptest.NewRecorder()
+		app.Handler().ServeHTTP(w, fromHome("/api/system/history?range=1h&system="+strconv.FormatInt(system, 10)))
+		if strings.Contains(w.Body.String(), `"web"`) != visible {
+			t.Error("graphes de la machine", system, w.Body.String())
+		}
+	}
+	machines, err := app.machines(context.Background(), map[string]string{"web": "Site"})
+	if err != nil || len(machines) != 3 {
+		t.Fatal(err, machines)
+	}
+	for _, m := range machines {
+		for _, c := range m.Items {
+			if c.Name == "web" && (c.Label != "Site" || c.Hidden != (m.ID == later)) {
+				t.Error("réglages de", m.Name, c)
+			}
+		}
+	}
+	if err := st.DeleteSystem(later); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.hiddenOn(later)) != 0 {
+		t.Error("liste d'une machine supprimée conservée")
 	}
 }
 

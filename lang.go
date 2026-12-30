@@ -192,7 +192,7 @@ var english = map[string]string{
 	"base Sun-Panel illisible : %w": "unreadable Sun-Panel database: %w", "carte importée : %s\n": "card imported: %s\n", "%d carte(s) importée(s)\n": "%d card(s) imported\n",
 	"secret illisible : la clé de chiffrement a changé, saisis-le à nouveau": "unreadable secret: the encryption key changed, enter it again",
 	"clé de chiffrement illisible : %s":                                      "unreadable encryption key: %s", "VIGIE_KEY est trop courte (%d caractères au moins)": "VIGIE_KEY is too short (at least %d characters)",
-	"chiffrement de la base : %w": "database encryption: %w", "compactage de la base impossible : %v": "cannot compact the database: %v",
+	"chiffrement de la base : %w": "database encryption: %w", "reprise des lignes masquées : %w": "migrating hidden lines: %w", "compactage de la base impossible : %v": "cannot compact the database: %v",
 	"%d secret(s) illisible(s) : remets la clé d'origine (VIGIE_KEY ou secret.key) ou saisis-les à nouveau": "%d unreadable secret(s): restore the original key (VIGIE_KEY or secret.key) or enter them again",
 	"illisible : supprime-le et ajoute-le à nouveau":                                                        "unreadable: delete it and add it again",
 	"certificat illisible : %w": "unreadable certificate: %w", "HTTPS arrêté : %v": "HTTPS stopped: %v", "HTTPS ouvert sur %s": "HTTPS open on %s",

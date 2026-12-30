@@ -66,6 +66,8 @@ func serveAgent(ctx context.Context, listen, token string) error {
 	var mu sync.Mutex
 	last := Report{Sample: metrics.Last(), Info: info}
 	path := snapshotPath()
+	var units unitReader
+	units.sample(time.Now())
 	go func() {
 		tick := time.NewTicker(reportEvery)
 		defer tick.Stop()
@@ -74,7 +76,7 @@ func serveAgent(ctx context.Context, listen, token string) error {
 			case <-ctx.Done():
 				return
 			case now := <-tick.C:
-				sample, containers := metrics.sample(now), readSnapshot(path, now)
+				sample, containers := metrics.sample(now), append(readSnapshot(path, now), units.sample(now)...)
 				mu.Lock()
 				last.Sample, last.Containers = sample, containers
 				mu.Unlock()
@@ -123,12 +125,14 @@ func runAgent() error {
 	defer tick.Stop()
 	log.Print(say("Agent Vigie : mesures envoyées à %s", u.Host))
 	problem := ""
+	var units unitReader
+	units.sample(time.Now())
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case now := <-tick.C:
-			err := sendReport(ctx, client, server, token, Report{Sample: metrics.sample(now), Info: info, Containers: readSnapshot(snapshotPath(), now)})
+			err := sendReport(ctx, client, server, token, Report{Sample: metrics.sample(now), Info: info, Containers: append(readSnapshot(snapshotPath(), now), units.sample(now)...)})
 			switch {
 			case err != nil && err.Error() != problem && ctx.Err() == nil:
 				problem = err.Error()

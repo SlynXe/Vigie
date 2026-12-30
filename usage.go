@@ -14,12 +14,13 @@ import (
 )
 
 type ServiceUsage struct {
-	Name  string   `json:"name"`
-	Label string   `json:"label,omitempty"`
-	CPU   *float64 `json:"cpu"`
-	Mem   uint64   `json:"mem"`
-	Rx    *float64 `json:"rx"`
-	Tx    *float64 `json:"tx"`
+	Name   string   `json:"name"`
+	Label  string   `json:"label,omitempty"`
+	Hidden bool     `json:"hidden,omitempty"`
+	CPU    *float64 `json:"cpu"`
+	Mem    uint64   `json:"mem"`
+	Rx     *float64 `json:"rx"`
+	Tx     *float64 `json:"tx"`
 }
 
 type reading struct {
@@ -30,6 +31,7 @@ type reading struct {
 }
 
 type Usage struct {
+	units unitReader
 	mu    sync.Mutex
 	prev  map[string]reading
 	cache []ServiceUsage
@@ -170,11 +172,25 @@ func (u *Usage) sample(ctx context.Context) ([]ServiceUsage, error) {
 	return out, nil
 }
 
+func (u *Usage) Local(ctx context.Context) ([]ServiceUsage, error) {
+	var list []ServiceUsage
+	var err error
+	if dockerAvailable() {
+		list, err = u.Get(ctx)
+	}
+	units := u.units.sample(time.Now())
+	if err != nil && len(units) == 0 {
+		return nil, err
+	}
+	return append(slices.Clone(list), units...), nil
+}
+
 func (u *Usage) Record(ctx context.Context, st *Store) {
 	failed := false
 	if dockerAvailable() {
 		_, _ = u.sample(ctx)
 	}
+	u.units.sample(time.Now())
 	next := time.Now().Add(2 * time.Second)
 	for {
 		select {
@@ -184,14 +200,19 @@ func (u *Usage) Record(ctx context.Context, st *Store) {
 		}
 		now := time.Now()
 		next = now.Truncate(time.Minute).Add(90 * time.Second)
-		if !dockerAvailable() {
+		var list []ServiceUsage
+		var err error
+		if dockerAvailable() {
+			sub, cancel := context.WithTimeout(ctx, 20*time.Second)
+			list, err = u.sample(sub)
+			cancel()
+		}
+		all := append(slices.Clone(list), st.keptUsage(u.units.sample(now))...)
+		if len(all) == 0 && err == nil {
 			continue
 		}
-		sub, cancel := context.WithTimeout(ctx, 20*time.Second)
-		list, err := u.sample(sub)
-		cancel()
-		if err == nil {
-			err = st.AddContainers(0, now.Unix()/60*60, list)
+		if stored := st.AddContainers(0, now.Unix()/60*60, all); stored != nil {
+			err = stored
 		}
 		if err != nil && !failed && ctx.Err() == nil {
 			log.Print(say("historique des conteneurs : %v", err))

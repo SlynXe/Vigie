@@ -105,6 +105,12 @@ Une fois connecté, tout se règle dans l'interface :
 - **Recherche** : un champ dans Consommation, et sur l'accueil à partir de six cartes. La touche `/` y mène.
 - **Pause des alertes** pendant 1, 8 ou 24 heures pour une maintenance, dans les réglages des alertes. Les évènements restent au journal.
 
+## Services hors Docker
+
+Consommation liste aussi les services de la machine qui tournent hors Docker (une base ou un serveur web installés directement, par exemple), avec mémoire, processeur et une heure d'historique. Chaque ligne porte l'étiquette « service » ou « docker » et se renomme. **Masquer…** permet de cocher ce qu'on veut cacher sur la machine affichée (chaque machine a sa liste), et **Voir ce qui est caché** le fait revenir ; les réglages peuvent aussi couper tous les conteneurs ou tous les services. La plomberie du système est laissée de côté ; **Réglages → Conteneurs et services → Afficher aussi les services système** la fait revenir.
+
+Vigie ne fait que lire les compteurs cgroup (`/sys/fs/cgroup`, monté en lecture seule) : elle ne peut rien démarrer ni arrêter. Le réseau n'est pas mesuré pour les services. Il faut cgroup v2, le réglage par défaut des distributions actuelles.
+
 ## Alertes
 
 Dans les réglages, ajoute autant de moyens que tu veux ; chacun se teste d'un clic.

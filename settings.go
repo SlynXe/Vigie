@@ -228,16 +228,48 @@ type containerChoice struct {
 	Running bool   `json:"running"`
 }
 
-func (s *Server) hidden() map[string]bool {
-	out := map[string]bool{}
-	for _, n := range s.st.list("hidden_containers") {
-		out[n] = true
+type machineChoices struct {
+	ID    int64             `json:"id"`
+	Name  string            `json:"name"`
+	Live  bool              `json:"live"`
+	Items []containerChoice `json:"items"`
+}
+
+func (s *Store) remoteNames(system int64) ([]string, error) {
+	rows, err := s.db.Query(`SELECT name FROM agent_ctr WHERE system=?1 UNION SELECT name FROM agent_ctr_hourly WHERE system=?1`, system)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Server) choicesFor(system int64, names []string, running map[string]bool) []containerChoice {
+	hidden := s.st.hiddenOn(system)
+	for n := range hidden {
+		names = append(names, n)
+	}
+	if !s.st.systemUnitsShown() {
+		names = slices.DeleteFunc(names, isSystemUnit)
+	}
+	slices.Sort(names)
+	out := []containerChoice{}
+	for _, n := range slices.Compact(names) {
+		out = append(out, containerChoice{Name: n, Hidden: hidden[n], Running: running[n]})
 	}
 	return out
 }
 
 func (s *Server) containers(ctx context.Context) []containerChoice {
-	hidden, running := s.hidden(), map[string]bool{}
+	running := map[string]bool{}
 	var names []string
 	var found []struct {
 		Names []string `json:"Names"`
@@ -263,15 +295,38 @@ func (s *Server) containers(ctx context.Context) []containerChoice {
 	} else {
 		names, _ = s.st.ContainerNames()
 	}
-	for n := range hidden {
-		names = append(names, n)
+	for _, c := range s.usage.units.sample(time.Now()) {
+		names = append(names, c.Name)
+		running[c.Name] = true
 	}
-	slices.Sort(names)
-	out := []containerChoice{}
-	for _, n := range slices.Compact(names) {
-		out = append(out, containerChoice{Name: n, Hidden: hidden[n], Running: running[n]})
+	return s.choicesFor(0, names, running)
+}
+
+func (s *Server) machines(ctx context.Context, labels map[string]string) ([]machineChoices, error) {
+	now := time.Now()
+	others, err := s.st.Systems(now)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := []machineChoices{{ID: 0, Name: s.st.UI().Host, Live: dockerAvailable(), Items: s.containers(ctx)}}
+	for _, o := range others {
+		names, err := s.st.remoteNames(o.ID)
+		if err != nil {
+			return nil, err
+		}
+		running := map[string]bool{}
+		for _, c := range o.containers {
+			names = append(names, c.Name)
+			running[c.Name] = true
+		}
+		out = append(out, machineChoices{ID: o.ID, Name: o.Name, Live: o.Online && o.Docker, Items: s.choicesFor(o.ID, names, running)})
+	}
+	for _, m := range out {
+		for i := range m.Items {
+			m.Items[i].Label = labels[m.Items[i].Name]
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -285,40 +340,51 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "lecture impossible")
 		return
 	}
-	names, choices := s.containerLabels(s.st.SessionUser(r)), s.containers(r.Context())
-	for i := range choices {
-		choices[i].Label = names[choices[i].Name]
+	machines, err := s.machines(r.Context(), s.containerLabels(s.st.SessionUser(r)))
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "lecture impossible")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"channels":      channels,
-		"routes":        routes,
-		"alertsEnabled": s.st.Setting("alerts_enabled", "1") == "1",
-		"rules":         s.st.Rules(),
-		"private":       s.st.Setting("private", "0") == "1",
-		"ui":            s.st.UI(),
-		"docker":        dockerAvailable(),
-		"containers":    choices,
-		"pterodactyl":   s.gameSettings(requestLanguage(w)),
-		"update":        s.updateView(),
-		"mutedUntil":    s.st.mutedUntil(time.Now().Unix()),
+		"channels":       channels,
+		"routes":         routes,
+		"alertsEnabled":  s.st.Setting("alerts_enabled", "1") == "1",
+		"rules":          s.st.Rules(),
+		"private":        s.st.Setting("private", "0") == "1",
+		"ui":             s.st.UI(),
+		"docker":         dockerAvailable(),
+		"machines":       machines,
+		"pterodactyl":    s.gameSettings(requestLanguage(w)),
+		"update":         s.updateView(),
+		"mutedUntil":     s.st.mutedUntil(time.Now().Unix()),
+		"systemServices": s.st.systemUnitsShown(),
+		"showDocker":     s.st.Setting("show_docker", "1") == "1",
+		"showServices":   s.st.Setting("show_services", "1") == "1",
 	})
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AlertsEnabled    *bool
-		Title, Host      *string
-		Language         *string
-		Private          *bool
-		Rules            *rulesPatch
-		Hero, System     *bool
-		GamesHome        *bool
-		HiddenGroups     *[]string
-		HiddenContainers *[]string
-		UpdateCheck      *bool
-		UpdateAuto       *bool
-		MuteMinutes      *int
-		Alias            *struct{ Name, Label string }
+		AlertsEnabled  *bool
+		Title, Host    *string
+		Language       *string
+		Private        *bool
+		Rules          *rulesPatch
+		Hero, System   *bool
+		GamesHome      *bool
+		HiddenGroups   *[]string
+		UpdateCheck    *bool
+		UpdateAuto     *bool
+		MuteMinutes    *int
+		SystemServices *bool
+		ShowDocker     *bool
+		ShowServices   *bool
+		Hide           *struct {
+			System int64
+			Names  []string
+			Hidden bool
+		}
+		Alias *struct{ Name, Label string }
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -342,6 +408,18 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			return s.autoUpdate()
 		})
+	}
+	if in.ShowDocker != nil {
+		apply(func() error { return s.st.setFlag("show_docker", *in.ShowDocker) })
+	}
+	if in.ShowServices != nil {
+		apply(func() error { return s.st.setFlag("show_services", *in.ShowServices) })
+	}
+	if in.Hide != nil {
+		apply(func() error { return s.st.setHidden(in.Hide.System, in.Hide.Names, in.Hide.Hidden) })
+	}
+	if in.SystemServices != nil {
+		apply(func() error { return s.st.setFlag("system_services", *in.SystemServices) })
 	}
 	if in.MuteMinutes != nil {
 		apply(func() error { return s.st.mute(*in.MuteMinutes, time.Now()) })
@@ -382,9 +460,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.HiddenGroups != nil {
 		apply(func() error { return s.st.setList("hidden_groups", *in.HiddenGroups) })
-	}
-	if in.HiddenContainers != nil {
-		apply(func() error { return s.st.setList("hidden_containers", *in.HiddenContainers) })
 	}
 	if err != nil {
 		saveError(w, err)

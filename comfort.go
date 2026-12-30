@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ func (s *Store) aliases() map[string]string {
 
 func (s *Store) setAlias(name, label string) error {
 	label = strings.TrimSpace(label)
-	if !containerName.MatchString(name) || len(name) > 200 {
+	if !containerName.MatchString(name) && !isUnit(name) || len(name) > 200 {
 		return errors.New("nom de conteneur invalide")
 	}
 	if tooLong(label, maxAliasRunes) || strings.ContainsAny(label, "\r\n\t") {
@@ -53,6 +54,105 @@ func (s *Server) containerLabels(user string) map[string]string {
 		labels[name] = label
 	}
 	return labels
+}
+
+func (s *Store) kindShown(name string) bool {
+	if isUnit(name) {
+		return s.Setting("show_services", "1") == "1"
+	}
+	return s.Setting("show_docker", "1") == "1"
+}
+
+func (s *Store) hiddenLists() map[string][]string {
+	out := map[string][]string{}
+	_ = json.Unmarshal([]byte(s.Setting("hidden_by_system", "{}")), &out)
+	return out
+}
+
+func (s *Store) hiddenOn(system int64) map[string]bool {
+	out := map[string]bool{}
+	for _, name := range s.hiddenLists()[strconv.FormatInt(system, 10)] {
+		out[name] = true
+	}
+	return out
+}
+
+func (s *Store) saveHidden(all map[string][]string) error {
+	data, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting("hidden_by_system", string(data))
+}
+
+func (s *Store) setHidden(system int64, names []string, hidden bool) error {
+	for _, name := range names {
+		if !containerName.MatchString(name) && !isUnit(name) || len(name) > 200 {
+			return errors.New("nom de conteneur invalide")
+		}
+	}
+	if system < 0 {
+		return errors.New("élément introuvable")
+	}
+	all, key := s.hiddenLists(), strconv.FormatInt(system, 10)
+	list := slices.DeleteFunc(all[key], func(n string) bool { return slices.Contains(names, n) })
+	if hidden {
+		list = append(list, names...)
+	}
+	slices.Sort(list)
+	if list = slices.Compact(list); len(list) > maxAliases {
+		return errors.New("liste trop longue")
+	}
+	if len(list) == 0 {
+		delete(all, key)
+	} else {
+		all[key] = list
+	}
+	return s.saveHidden(all)
+}
+
+func (s *Store) forgetHidden(system int64) error {
+	all := s.hiddenLists()
+	delete(all, strconv.FormatInt(system, 10))
+	return s.saveHidden(all)
+}
+
+func (s *Store) migrateHidden() error {
+	if s.Setting("hidden_containers", "") == "" {
+		return nil
+	}
+	old := s.list("hidden_containers")
+	machines := []int64{0}
+	rows, err := s.db.Query(`SELECT id FROM systems`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		machines = append(machines, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	all := s.hiddenLists()
+	for _, id := range machines {
+		key := strconv.FormatInt(id, 10)
+		list := append(all[key], old...)
+		slices.Sort(list)
+		if list = slices.Compact(list); len(list) > 0 {
+			all[key] = list
+		}
+	}
+	if err := s.saveHidden(all); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`DELETE FROM settings WHERE key='hidden_containers'`)
+	return err
 }
 
 func (s *Store) mute(minutes int, now time.Time) error {

@@ -59,8 +59,12 @@ func (s *Store) Systems(now time.Time) ([]SystemView, error) {
 			v.Sample, v.Info = &r.Sample, r.Info
 		}
 		v.Online = v.LastSeen > 0 && now.Sub(time.Unix(v.LastSeen, 0)) < offlineAfter
-		if v.Follow && v.Online && len(r.Containers) > 0 {
-			v.Docker, v.containers = true, r.Containers
+		list := r.Containers
+		if !v.Follow {
+			list = onlyUnits(list)
+		}
+		if v.Online && len(list) > 0 {
+			v.Docker, v.containers = true, list
 		}
 		out = append(out, v)
 	}
@@ -145,6 +149,9 @@ func (s *Store) DeleteSystem(id int64) error {
 	if _, err := s.db.Exec(`DELETE FROM routes WHERE source=?`, "sys:"+strconv.FormatInt(id, 10)); err != nil {
 		return err
 	}
+	if err := s.forgetHidden(id); err != nil {
+		return err
+	}
 	return s.clearAlarms("sys:" + strconv.FormatInt(id, 10) + ":")
 }
 
@@ -209,8 +216,8 @@ func (r *Report) sanitize() {
 		return v
 	}
 	r.Info.OS, r.Info.CPU = short(r.Info.OS), short(r.Info.CPU)
-	if len(r.Containers) > 100 {
-		r.Containers = r.Containers[:100]
+	if len(r.Containers) > 200 {
+		r.Containers = r.Containers[:200]
 	}
 	for i := range r.Containers {
 		c := &r.Containers[i]
@@ -253,9 +260,9 @@ func (s *Server) ingest(id int64, report Report, now time.Time) error {
 		return err
 	}
 	if !follow {
-		report.Containers = nil
+		report.Containers = onlyUnits(report.Containers)
 	}
-	return s.agents.add(s.st, id, report.Sample, report.Containers, now)
+	return s.agents.add(s.st, id, report.Sample, s.st.keptUsage(report.Containers), now)
 }
 
 type agentTarget struct {

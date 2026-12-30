@@ -12,6 +12,7 @@ services:
     volumes:
       - /sys/class/net:/host/sys/class/net:ro
       - /sys/devices:/host/sys/devices:ro
+      - /sys/fs/cgroup:/host/cgroup:ro
       - /etc/os-release:/host/os-release:ro
     healthcheck:
       disable: true

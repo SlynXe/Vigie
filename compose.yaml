@@ -9,6 +9,7 @@ services:
       - vigie-data:/data
       - /sys/class/net:/host/sys/class/net:ro
       - /sys/devices:/host/sys/devices:ro
+      - /sys/fs/cgroup:/host/cgroup:ro
       - /etc/os-release:/host/os-release:ro
     sysctls:
       net.ipv4.ping_group_range: "0 2147483647"

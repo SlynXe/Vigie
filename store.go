@@ -91,6 +91,10 @@ func OpenStore(dir string) (*Store, error) {
 		db.Close()
 		return nil, errorf("reprise du panel : %w", err)
 	}
+	if err := st.migrateHidden(); err != nil {
+		db.Close()
+		return nil, errorf("reprise des lignes masquées : %w", err)
+	}
 	if err := st.sealSecrets(); err != nil {
 		db.Close()
 		return nil, errorf("chiffrement de la base : %w", err)

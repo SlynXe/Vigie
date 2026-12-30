@@ -95,6 +95,12 @@ Once signed in, everything is set in the interface: cards, their categories and 
 - **Search**: a field in Consumption, and on the home page from six cards on. The `/` key jumps to it.
 - **Pause alerts** for 1, 8 or 24 hours during maintenance, in the alert settings. Events are still logged.
 
+## Services outside Docker
+
+Consumption also lists the services of the machine that run outside Docker (a database or a web server installed directly, for instance), with memory, processor and one hour of history. Each line is tagged “service” or “docker” and can be renamed. **Hide…** lets you tick lines to hide on the machine shown (each machine has its own list), and **See what's hidden** brings them back; the settings can also switch off all containers or all services. Plumbing services of the system are left out; **Settings → Containers and services → Also show system services** brings them back.
+
+Vigie only reads the cgroup counters (`/sys/fs/cgroup`, mounted read-only): it cannot start or stop anything. Network use is not measured for services. This needs cgroup v2, the default on current distributions.
+
 ## Alerts
 
 Add as many channels as you like in the settings; each one can be tested with a click.

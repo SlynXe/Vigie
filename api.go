@@ -255,7 +255,7 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"update": update, "mutedUntil": mutedUntil,
-		"user": user, "hasUser": user != "" || s.st.HasUser(), "now": now.Unix(), "ui": ui, "docker": dockerAvailable(),
+		"user": user, "hasUser": user != "" || s.st.HasUser(), "now": now.Unix(), "ui": ui, "docker": dockerAvailable(), "units": len(s.usage.units.sample(now)) > 0,
 		"systems": systems, "monitors": views, "cards": cards, "categories": categoriesOf(s.st.list("categories"), cards),
 		"certDays": certDays, "games": s.gamesView(requestLanguage(w), user),
 	})
@@ -280,19 +280,20 @@ func (s *Server) getServices(w http.ResponseWriter, r *http.Request) {
 				services, total = o.containers, o.Sample.RAMTotal
 			}
 		}
-	case dockerAvailable():
-		list, err := s.usage.Get(ctx)
+	default:
+		list, err := s.usage.Local(ctx)
 		if err != nil {
 			fail(w, http.StatusBadGateway, "consommation des services indisponible")
 			return
 		}
 		services = list
 	}
-	hidden, names := s.hidden(), s.containerLabels(s.st.SessionUser(r))
+	user := s.st.SessionUser(r)
+	hidden, names := s.st.hiddenOn(system), s.containerLabels(user)
 	visible := []ServiceUsage{}
-	for _, c := range services {
-		if !hidden[c.Name] {
-			c.Label = names[c.Name]
+	for _, c := range s.st.keptUsage(services) {
+		if s.st.kindShown(c.Name) && (user != "" || !hidden[c.Name]) {
+			c.Label, c.Hidden = names[c.Name], hidden[c.Name]
 			visible = append(visible, c)
 		}
 	}
@@ -351,8 +352,11 @@ func (s *Server) getSystemHistory(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "lecture impossible")
 		return
 	}
-	hidden := s.hidden()
-	containers.List = slices.DeleteFunc(containers.List, func(c *ContainerSeries) bool { return hidden[c.Name] })
+	hidden := s.st.hiddenOn(system)
+	shown := s.st.systemUnitsShown()
+	containers.List = slices.DeleteFunc(containers.List, func(c *ContainerSeries) bool {
+		return hidden[c.Name] || !shown && isSystemUnit(c.Name) || !s.st.kindShown(c.Name)
+	})
 	names := s.containerLabels(s.st.SessionUser(r))
 	for _, c := range containers.List {
 		c.Label = names[c.Name]

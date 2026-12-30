@@ -397,11 +397,14 @@ function sparkline(times, values) {
     el('svg:path', { d: line, class: 'spark-line' }));
 }
 
-const dockerSystems = () => state.systems.filter((s) => (s.id === 0 ? state.docker : s.docker));
+const dockerSystems = () => state.systems.filter((s) => (s.id === 0 ? state.docker || state.units : s.docker));
+
+const isUnit = (name) => name.endsWith('.service');
+const shownName = (s) => s.label || (isUnit(s.name) ? s.name.slice(0, -8) : s.name);
 
 function aliasForm(service) {
-  const label = input('label', service.label || '', { maxlength: 60, placeholder: service.name });
-  form(t('Renommer le conteneur'), [
+  const label = input('label', service.label || '', { maxlength: 60, placeholder: shownName({ name: service.name }) });
+  form(isUnit(service.name) ? t('Renommer le service') : t('Renommer le conteneur'), [
     el('p', { class: 'muted' }, service.name),
     field(t('Nom affiché dans Vigie'), label, t('Laisse vide pour revenir au nom d’origine. Docker n’est pas modifié.')),
   ], t('Enregistrer'), () => save({ alias: { name: service.name, label: label.value } }));
@@ -409,7 +412,7 @@ function aliasForm(service) {
 
 function servicesPanel() {
   const columns = [
-    { key: 'name', label: t('Service'), value: (s) => (s.label || s.name).toLowerCase() },
+    { key: 'name', label: t('Service'), value: (s) => shownName(s).toLowerCase() },
     { key: 'cpu', label: 'CPU', value: (s) => s.cpu ?? -1 },
     { key: 'mem', label: t('Mémoire'), value: (s) => s.mem },
     { key: 'net', label: t('Réseau'), value: (s) => (s.rx === null ? -1 : s.rx + s.tx) },
@@ -421,10 +424,27 @@ function servicesPanel() {
     system = Number(e.target.value);
     sessionStorage.setItem('conso-systeme', system);
     historyAt = 0;
+    mode = 'view';
+    picked.clear();
     load();
   } });
   const search = el('input', { type: 'search', class: 'filter search', placeholder: t('Chercher…'), 'aria-label': t('Chercher un service'), oninput: () => draw() });
-  const pickerRow = el('div', { class: 'toolbar' }, picker, search);
+  let mode = 'view';
+  const picked = new Set();
+  const tools = el('div', { class: 'tools' });
+  const enter = (next) => {
+    mode = next;
+    picked.clear();
+    draw();
+  };
+  const apply = async (hidden) => {
+    await save({ hide: { system, names: [...picked], hidden } });
+    mode = 'view';
+    picked.clear();
+    historyAt = 0;
+    await load();
+  };
+  const pickerRow = el('div', { class: 'toolbar' }, picker, search, tools);
   const choose = () => {
     const options = dockerSystems();
     if (options.length && !options.some((s) => s.id === system)) {
@@ -451,40 +471,74 @@ function servicesPanel() {
 
   const stat = (label, value, detail) => el('div', { class: 'panel' }, el('small', {}, label), el('strong', {}, value), el('span', {}, detail));
 
+  function drawTools(hiddenCount) {
+    if (!state.user) {
+      tools.replaceChildren();
+      return;
+    }
+    const act = (label, hidden) => {
+      const go = button(label, () => apply(hidden), 'primary');
+      go.disabled = !picked.size;
+      return go;
+    };
+    if (mode === 'hide') tools.replaceChildren(act(t('Masquer la sélection ({0})', picked.size), true), button(t('Annuler'), () => enter('view')));
+    else if (mode === 'hidden') tools.replaceChildren(act(t('Réafficher la sélection ({0})', picked.size), false), button(t('Revenir'), () => enter('view')));
+    else {
+      tools.replaceChildren(...[button(t('Masquer…'), () => enter('hide')),
+        hiddenCount ? button(t('Voir ce qui est caché ({0})', hiddenCount), () => enter('hidden')) : null].filter(Boolean));
+    }
+  }
+
   function draw() {
     if (!data) return;
-    const list = data.services;
+    const hiddenCount = data.services.filter((s) => s.hidden).length;
+    if (mode === 'hidden' && !hiddenCount) mode = 'view';
+    drawTools(hiddenCount);
+    const list = data.services.filter((s) => !s.hidden);
+    const listed = mode === 'hidden' ? data.services.filter((s) => s.hidden) : list;
     const used = list.reduce((a, s) => a + s.mem, 0);
     const cpu = list.reduce((a, s) => a + (s.cpu || 0), 0);
     const rx = list.reduce((a, s) => a + (s.rx || 0), 0), tx = list.reduce((a, s) => a + (s.tx || 0), 0);
+    const units = list.filter((s) => isUnit(s.name));
+    const unitMem = units.reduce((a, s) => a + s.mem, 0);
+    const share = t('de {0}, soit {1} %', gib(data.ramTotal), num((100 * used) / (data.ramTotal || 1), 1));
     summary.replaceChildren(
-      stat(t('Services en marche'), String(list.length), t('conteneurs Docker')),
-      stat(t('Mémoire'), bytes(used), t('de {0}, soit {1} %', gib(data.ramTotal), num((100 * used) / (data.ramTotal || 1), 1))),
+      stat(t('Services en marche'), String(list.length), units.length ? t('{0} conteneurs · {1} services', list.length - units.length, units.length) : t('conteneurs Docker')),
+      stat(t('Mémoire'), bytes(used), units.length ? share + '\n' + t('Docker {0} · services {1}', bytes(used - unitMem), bytes(unitMem)) : share),
       stat('CPU', num(cpu, 1) + ' %', t('de toute la machine')),
       stat(t('Réseau'), rate(rx + tx), `↓ ${rate(rx)}   ↑ ${rate(tx)}`));
 
     const column = columns.find((c) => c.key === sort);
     const wanted = search.value.trim().toLowerCase();
-    const sorted = list.filter((s) => !wanted || ((s.label || '') + ' ' + s.name).toLowerCase().includes(wanted)).sort((a, b) => {
+    const sorted = listed.filter((s) => !wanted || (shownName(s) + ' ' + s.name).toLowerCase().includes(wanted)).sort((a, b) => {
       const x = column.value(a), y = column.value(b);
       return (x > y ? 1 : x < y ? -1 : 0) * (ascending ? 1 : -1);
     });
     headers.forEach((th, i) => {
       th.setAttribute('aria-sort', columns[i].key === sort ? (ascending ? 'ascending' : 'descending') : 'none');
     });
-    const biggest = Math.max(1, ...list.map((s) => s.mem));
+    const biggest = Math.max(1, ...listed.map((s) => s.mem));
     body.replaceChildren(...sorted.map((s) => {
       const fill = el('span', {});
       fill.style.width = (100 * s.mem) / biggest + '%';
       const past = history.list.find((c) => c.name === s.name);
-      return el('tr', { title: t('{0} consomme {1} de {2}', s.label || s.name, bytes(s.mem), gib(data.ramTotal)) },
-        el('th', { class: 'col-name', scope: 'row', title: s.label ? s.name : null }, el('span', { class: 'dot-up', 'aria-hidden': 'true' }), s.label || s.name,
-          state.user ? el('button', { type: 'button', class: 'rename', title: t('Renommer'), 'aria-label': t('Renommer {0}', s.label || s.name), onclick: () => aliasForm(s) }, '✎') : null),
+      return el('tr', { title: t('{0} consomme {1} de {2}', shownName(s), bytes(s.mem), gib(data.ramTotal)) },
+        el('th', { class: 'col-name', scope: 'row', title: s.label || isUnit(s.name) ? s.name : null },
+          mode === 'view' ? null : el('input', { type: 'checkbox', class: 'pick', checked: picked.has(s.name), 'aria-label': t('Choisir {0}', shownName(s)),
+            onchange: (e) => {
+              if (e.target.checked) picked.add(s.name);
+              else picked.delete(s.name);
+              drawTools(hiddenCount);
+            } }),
+          el('span', { class: 'dot-up', 'aria-hidden': 'true' }), shownName(s),
+          el('span', { class: 'tag' }, isUnit(s.name) ? t('service') : 'docker'),
+          state.user ? el('button', { type: 'button', class: 'rename', title: t('Renommer'), 'aria-label': t('Renommer {0}', shownName(s)), onclick: () => aliasForm(s) }, '✎') : null),
         el('td', { class: 'col-cpu' }, s.cpu === null ? '—' : num(s.cpu, 1) + ' %'),
         el('td', { class: 'col-mem' }, el('div', {}, el('span', {}, bytes(s.mem)), el('span', { class: 'bar' }, fill))),
-        el('td', { class: 'col-net' }, s.rx === null ? el('span', { class: 'muted', title: t('Partage le réseau de la machine ou n’en a pas') }, '—') : `↓ ${rate(s.rx)}   ↑ ${rate(s.tx)}`),
+        el('td', { class: 'col-net' }, s.rx === null ? el('span', { class: 'muted', title: isUnit(s.name) ? t('Le réseau n’est pas mesuré pour un service') : t('Partage le réseau de la machine ou n’en a pas') }, '—') : `↓ ${rate(s.rx)}   ↑ ${rate(s.tx)}`),
         el('td', { class: 'col-spark' }, sparkline(history.t, past?.mem)));
     }));
+    if (!sorted.length) body.append(el('tr', {}, el('td', { colspan: 5, class: 'muted' }, wanted ? t('Rien ne correspond.') : t('Rien à afficher ici : tout est masqué ou coupé dans les réglages.'))));
   }
 
   async function load() {
@@ -854,7 +908,8 @@ function systemView() {
 }
 
 function drawSystem(data, cards) {
-  const { from, to, step, totals, host, containers } = data;
+  const { from, to, step, totals, host } = data;
+  const containers = { ...data.containers, list: data.containers.list.filter((c) => !isUnit(c.name)) };
   const percent = (v, axis) => num(v, !axis && v >= 10 ? 0 : 1) + ' %';
   const size = (v, axis) => (v === 0 ? '0' : v >= 2 ** 30 ? num(v / 2 ** 30, 1) + t(' Gio') : num(v / 2 ** 20, axis || v >= 10 * 2 ** 20 ? 0 : 1) + t(' Mio'));
   const speed = (v) => rate(v);
@@ -1000,21 +1055,25 @@ function homePanel(ui) {
   return panel.node;
 }
 
-function containersPanel(settings) {
-  const panel = settingsPanel(t('Conteneurs Docker'));
-  let hidden = settings.containers.filter((c) => c.hidden).map((c) => c.name);
+function containersPanel(settings, rerender) {
+  const panel = settingsPanel(t('Conteneurs et services'));
   panel.add(
     settings.docker ? null : el('p', { class: 'muted' }, t('Vigie n’a pas accès à Docker. C’est facultatif : le fichier README explique comment l’activer.')),
-    settings.containers.length ? el('p', { class: 'muted' }, t('Les conteneurs décochés disparaissent des graphiques et du tableau de consommation.')) : null,
-    choices(settings.containers.map((c) => {
-      const tile = toggle(c.label || c.name, !c.hidden, (on) => {
-        hidden = hidden.filter((x) => x !== c.name);
-        if (!on) hidden.push(c.name);
-        panel.run(() => save({ hiddenContainers: hidden }));
-      });
-      if (settings.docker && !c.running) tile.append(el('small', {}, t('arrêté')));
-      return tile;
-    })));
+    settings.machines.some((m) => m.items.length) ? el('p', { class: 'muted' }, t('Ce qui est décoché disparaît des graphiques et du tableau de consommation.')) : null,
+    choices([
+      toggle(t('Afficher les conteneurs Docker'), settings.showDocker, (on) => panel.run(() => save({ showDocker: on }))),
+      toggle(t('Afficher les services'), settings.showServices, (on) => panel.run(() => save({ showServices: on }))),
+      toggle(t('Afficher aussi les services système'), settings.systemServices, (on) => panel.run(async () => { await save({ systemServices: on }); await rerender(); })),
+    ]),
+    ...settings.machines.filter((m) => m.items.length).flatMap((m) => [
+      el('h4', {}, m.name),
+      choices(m.items.map((c) => {
+        const tile = toggle(shownName(c), !c.hidden, (on) => panel.run(() => save({ hide: { system: m.id, names: [c.name], hidden: !on } })));
+        if (isUnit(c.name)) tile.append(el('small', {}, t('service')));
+        else if (m.live && !c.running) tile.append(el('small', {}, t('arrêté')));
+        return tile;
+      })),
+    ]));
   return panel.node;
 }
 
@@ -1501,7 +1560,7 @@ function settingsView() {
       systemsPanel(render),
       alertsPanel(settings, render),
       routesPanel(settings, render),
-      containersPanel(settings),
+      containersPanel(settings, render),
       pterodactylPanel(settings.pterodactyl, render),
       updatesPanel(settings.update, render),
       accountPanel(settings));
